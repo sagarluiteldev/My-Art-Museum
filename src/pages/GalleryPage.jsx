@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { TransitionLink } from '../components/PageTransition';
 import {
   collectionStats,
   curatorialPrinciples,
@@ -163,9 +163,9 @@ export default function GalleryPage() {
             >
               Explore the collection
             </button>
-            <Link to="/" className="btn btn--ghost">
+            <TransitionLink to="/museum" className="btn btn--ghost">
               Enter the museum
-            </Link>
+            </TransitionLink>
           </div>
         </div>
 
@@ -283,9 +283,9 @@ export default function GalleryPage() {
             </ul>
 
             <div className="finale-actions">
-              <Link to="/" className="btn btn--primary">
+              <TransitionLink to="/museum" className="btn btn--primary">
                 Enter the museum
-              </Link>
+              </TransitionLink>
               <button
                 type="button"
                 className="btn btn--ghost"

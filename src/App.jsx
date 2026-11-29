@@ -73,7 +73,11 @@ export default function App() {
 
     return () => {
       isMounted = false;
-      teardown?.();
+      if (typeof teardown === 'function') {
+        teardown();
+      } else {
+        teardown?.destroy?.();
+      }
     };
   }, []);
 

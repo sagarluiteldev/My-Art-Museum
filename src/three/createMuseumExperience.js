@@ -1,23 +1,64 @@
 import * as THREE from 'three';
-import floorPattern from '../../assets/floor_pattern.jpg';
-import wallPattern from '../../assets/wall_pattern.jpg';
 import { floorArtworks, wallArtworks } from '../data/museumData';
-import { gsap, ScrollTrigger } from '../lib/gsap';
+import { gsap } from '../lib/gsap';
 
-const CONFIG = {
-  colors: {
-    bg: 0x1a1714,
-    wall: 0xffffff,
-    floor: 0xffffff,
-    skirting: 0x17120f,
-    ambientSky: 0xfff5e6,
-    ambientGround: 0x3a3028,
-    spotlight: 0xffecd0,
-    glow: 0xd89f45,
+const SCALE = 3.5;
+const INNER_RADIUS = 7.4 * SCALE; // 25.90
+const OUTER_RADIUS = 12.0 * SCALE; // 42.00
+const CENTER_RADIUS = 9.7 * SCALE; // 33.95
+const WALL_HEIGHT = 3.6 * SCALE; // 12.60
+const FLOOR_OVERHANG = 0.2 * SCALE; // 0.70
+const EYE_HEIGHT = 1.55 * SCALE; // 5.425
+const LOOK_HEIGHT = 1.5 * SCALE; // 5.25
+const TWO_PI = Math.PI * 2;
+
+const THEMES = {
+  dark: {
+    bg: 0x11151f,
+    outerWall: 0xdddad2,
+    innerWall: 0xd5d2ca,
+    floor: 0x2a2a2e,
+    lampOpacity: 0.78,
+    poolOpacity: 0.22,
+  },
+  light: {
+    bg: 0xf0efeb,
+    outerWall: 0xf2f1ec,
+    innerWall: 0xeae9e3,
+    floor: 0xd3d1cb,
+    lampOpacity: 0.5,
+    poolOpacity: 0.09,
   },
 };
 
+// Distribute all 7 wall paintings around the full 360° rounded corridor so every
+// outer-wall gap stays <= 72° (well within the ~92° forward horizon) with zero empty stretches.
+const WALL_BAY_LAYOUT = [
+  { artworkIndex: 3, angle: 0.55, side: 'outer', labelLocation: 'Outer wall' }, // Ocean's Form
+  { artworkIndex: 0, angle: 1.18, side: 'inner', labelLocation: 'Inner wall' }, // The Loyal Watcher
+  { artworkIndex: 1, angle: 1.80, side: 'outer', labelLocation: 'Outer wall' }, // Mist in the Valley
+  { artworkIndex: 4, angle: 3.05, side: 'outer', labelLocation: 'Outer wall' }, // Coastal Stones
+  { artworkIndex: 2, angle: 3.68, side: 'inner', labelLocation: 'Inner wall' }, // River's Edge
+  { artworkIndex: 5, angle: 4.30, side: 'outer', labelLocation: 'Outer wall' }, // Canyon Echoes
+  { artworkIndex: 6, angle: 5.55, side: 'outer', labelLocation: 'Finale bay' }, // The Finale
+];
+
+// Interleave all 6 floor archive paintings cleanly along the curved floor
+const FLOOR_BAY_LAYOUT = [
+  { artworkIndex: 0, angle: 0.90, radialOffset: -3.2 }, // Stored Memory
+  { artworkIndex: 1, angle: 2.35, radialOffset: 3.2 }, // Flight
+  { artworkIndex: 2, angle: 3.38, radialOffset: -3.2 }, // Bear
+  { artworkIndex: 3, angle: 4.00, radialOffset: 3.2 }, // Void
+  { artworkIndex: 4, angle: 4.92, radialOffset: -3.2 }, // Clouds
+  { artworkIndex: 5, angle: 6.00, radialOffset: 3.2 }, // Bear II
+];
+
 const NOOP = () => {};
+
+function smoothstep(value, edge0, edge1) {
+  const t = Math.max(0, Math.min(1, (value - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
 
 function disposeMaterial(material) {
   if (!material) {
@@ -33,40 +74,110 @@ function disposeMaterial(material) {
   material.dispose();
 }
 
+/**
+ * Conforms segmented planar/box geometry smoothly onto the cylindrical wall radius
+ * so artworks sit flush along curved walls without overhanging corners.
+ */
+function curveGeometryToWall(geometry, radius, isInner, zShift = 0) {
+  const pos = geometry.attributes.position;
+  for (let i = 0; i < pos.count; i += 1) {
+    const lx = pos.getX(i);
+    const lz = pos.getZ(i) + zShift;
+    const theta = lx / radius;
+
+    if (isInner) {
+      const r = radius + lz;
+      pos.setX(i, r * Math.sin(theta));
+      pos.setZ(i, r * Math.cos(theta) - radius);
+    } else {
+      const r = radius - lz;
+      pos.setX(i, r * Math.sin(theta));
+      pos.setZ(i, radius - r * Math.cos(theta));
+    }
+  }
+  pos.needsUpdate = true;
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+/* ── Procedural radial spotlight wash for gallery walls (#fff6e3) ── */
+function createWallLampTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.save();
+    ctx.translate(128, 118);
+    ctx.scale(0.9, 1.05);
+    const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, 122);
+    grad.addColorStop(0, 'rgba(255, 248, 230, 1)');
+    grad.addColorStop(0.28, 'rgba(255, 242, 214, 0.72)');
+    grad.addColorStop(0.62, 'rgba(255, 238, 204, 0.25)');
+    grad.addColorStop(1, 'rgba(255, 238, 204, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(-145, -145, 290, 290);
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/* ── Procedural elliptical light pool for corridor floor (#ffe8c2) ── */
+function createFloorPoolTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.save();
+    ctx.translate(128, 128);
+    ctx.scale(1, 0.78);
+    const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 124);
+    grad.addColorStop(0, 'rgba(255, 232, 194, 1)');
+    grad.addColorStop(0.42, 'rgba(255, 232, 194, 0.45)');
+    grad.addColorStop(0.78, 'rgba(255, 232, 194, 0.1)');
+    grad.addColorStop(1, 'rgba(255, 232, 194, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(-128, -165, 256, 330);
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /* ── 3D Museum wall label (nameplate below paintings) ── */
-function createMuseumLabel(artwork) {
+function createMuseumLabel(artwork, displayLocation) {
   const labelGroup = new THREE.Group();
-  labelGroup.visible = false; // hidden by default, shown on hover
+  labelGroup.visible = false;
 
   const labelWidth = Math.min(artwork.width * 0.85, 2.2);
   const labelHeight = 0.45;
 
-  // Canvas for label text
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 128;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    // Background
     ctx.fillStyle = '#f5f0e8';
     ctx.fillRect(0, 0, 512, 128);
 
-    // Top accent line
     ctx.fillStyle = '#9B5B2D';
     ctx.fillRect(0, 0, 512, 3);
 
-    // Title
     ctx.fillStyle = '#1a1612';
     ctx.font = '600 32px Georgia, serif';
     ctx.fillText(artwork.title, 20, 42, 470);
 
-    // Location / Chapter
     ctx.fillStyle = '#6b6055';
     ctx.font = '300 20px Arial, sans-serif';
-    const subtitle = [artwork.location, artwork.chapter].filter(Boolean).join('  ·  ');
+    const subtitle = [displayLocation, artwork.chapter].filter(Boolean).join('  ·  ');
     ctx.fillText(subtitle, 20, 76, 470);
 
-    // Bottom thin line
     ctx.fillStyle = 'rgba(26, 22, 18, 0.08)';
     ctx.fillRect(20, 100, 472, 1);
   }
@@ -74,27 +185,24 @@ function createMuseumLabel(artwork) {
   const labelTex = new THREE.CanvasTexture(canvas);
   labelTex.colorSpace = THREE.SRGBColorSpace;
 
-  // Label plate (sits below the painting)
-  const plateMat = new THREE.MeshStandardMaterial({
+  const plateMat = new THREE.MeshBasicMaterial({
     map: labelTex,
-    roughness: 0.7,
-    metalness: 0.0,
+    toneMapped: false,
   });
   const plateGeo = new THREE.PlaneGeometry(labelWidth, labelHeight);
   const plate = new THREE.Mesh(plateGeo, plateMat);
-  plate.position.set(0, -(artwork.height / 2) - 0.15 - labelHeight / 2, 0.08);
+  plate.position.set(0, -(artwork.height / 2) - 0.15 - labelHeight / 2, 0.16);
   labelGroup.add(plate);
 
-  // Thin accent bracket lines on either side of the label
-  const bracketMat = new THREE.MeshBasicMaterial({ color: 0x9B5B2D });
+  const bracketMat = new THREE.MeshBasicMaterial({ color: 0x9b5b2d, toneMapped: false });
   const bracketGeo = new THREE.PlaneGeometry(0.02, labelHeight + 0.1);
 
   const leftBracket = new THREE.Mesh(bracketGeo, bracketMat);
-  leftBracket.position.set(-labelWidth / 2 - 0.04, plate.position.y, 0.082);
+  leftBracket.position.set(-labelWidth / 2 - 0.04, plate.position.y, 0.162);
   labelGroup.add(leftBracket);
 
   const rightBracket = new THREE.Mesh(bracketGeo, bracketMat);
-  rightBracket.position.set(labelWidth / 2 + 0.04, plate.position.y, 0.082);
+  rightBracket.position.set(labelWidth / 2 + 0.04, plate.position.y, 0.162);
   labelGroup.add(rightBracket);
 
   return labelGroup;
@@ -142,532 +250,349 @@ function createFallbackTexture(title) {
   return texture;
 }
 
-function createTexture(loader, renderer, url, repeatX, repeatY, rotation = 0) {
-  const texture = loader.load(url);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.center.set(0.5, 0.5);
-  texture.repeat.set(repeatX, repeatY);
-  texture.rotation = rotation;
-  texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-/* ── Procedural wood-toned ceiling texture (matches walls) ── */
-function createCeilingTexture(width = 1024, height = 1024) {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  // Warm wood base — matches wall tonality
-  ctx.fillStyle = '#8b7355';
-  ctx.fillRect(0, 0, width, height);
-
-  // Warm wood gradient
-  const grad = ctx.createLinearGradient(0, 0, width, height);
-  grad.addColorStop(0, 'rgba(139, 115, 85, 0.9)');
-  grad.addColorStop(0.5, 'rgba(120, 95, 65, 0.7)');
-  grad.addColorStop(1, 'rgba(105, 82, 55, 0.8)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, width, height);
-
-  // Wood grain lines
-  ctx.strokeStyle = 'rgba(80, 60, 35, 0.12)';
-  ctx.lineWidth = 1;
-  for (let i = 0; i < 120; i++) {
-    const y = (i / 120) * height + (Math.random() - 0.5) * 8;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    for (let x = 0; x < width; x += 20) {
-      ctx.lineTo(x, y + (Math.random() - 0.5) * 3);
-    }
-    ctx.stroke();
-  }
-
-  // Subtle knot marks
-  for (let i = 0; i < 8; i++) {
-    const x = Math.random() * width;
-    const y = Math.random() * height;
-    const r = 8 + Math.random() * 15;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(70, 50, 30, 0.06)';
-    ctx.fill();
-  }
-
-  // Fine noise / texture
-  for (let i = 0; i < 40000; i++) {
-    const x = Math.random() * width;
-    const y = Math.random() * height;
-    const shade = 90 + Math.random() * 50;
-    const alpha = 0.02 + Math.random() * 0.04;
-    ctx.fillStyle = `rgba(${shade}, ${shade - 10}, ${shade - 20}, ${alpha})`;
-    ctx.fillRect(x, y, 1, 1);
-  }
-
-  // Panel lines (plank seams)
-  ctx.strokeStyle = 'rgba(50, 35, 20, 0.1)';
-  ctx.lineWidth = 1.5;
-  for (let x = 0; x < width; x += width / 5) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, height);
-    ctx.stroke();
-  }
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(3, 12);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-/* ── 3D Track light fixtures along corridor ceiling ── */
-function createTrackLights(scene, roomGroup) {
-  const trackMat = new THREE.MeshStandardMaterial({
-    color: 0x2a2622,
-    roughness: 0.3,
-    metalness: 0.7,
-  });
-
-  const housingMat = new THREE.MeshStandardMaterial({
-    color: 0x1a1815,
-    roughness: 0.25,
-    metalness: 0.8,
-  });
-
-  const lensOnMat = new THREE.MeshStandardMaterial({
-    color: 0xfff8ee,
-    roughness: 0.05,
-    metalness: 0.0,
-    emissive: 0xffecd0,
-    emissiveIntensity: 1.5,
-  });
-
-  const fixtureLights = [];
-  const lensRefs = [];
-
-  // Two parallel tracks
-  const trackPositions = [-5, 5];
-  const trackLength = 90;
-
-  trackPositions.forEach((xPos) => {
-    // Track rail
-    const trackGeo = new THREE.BoxGeometry(0.12, 0.06, trackLength);
-    const track = new THREE.Mesh(trackGeo, trackMat);
-    track.position.set(xPos, 14.92, -40);
-    roomGroup.add(track);
-
-    // Fewer fixtures — every 20 units
-    const fixtureSpacing = 20;
-    const startZ = 0;
-    const endZ = -80;
-
-    for (let z = startZ; z >= endZ; z -= fixtureSpacing) {
-      const fixtureGroup = new THREE.Group();
-      fixtureGroup.position.set(xPos, 14.85, z);
-
-      // Housing
-      const housingGeo = new THREE.CylinderGeometry(0.18, 0.22, 0.4, 8);
-      const housing = new THREE.Mesh(housingGeo, housingMat);
-      housing.position.y = -0.12;
-      fixtureGroup.add(housing);
-
-      // Glowing lens
-      const lensGeo = new THREE.CircleGeometry(0.16, 12);
-      const lens = new THREE.Mesh(lensGeo, lensOnMat.clone());
-      lens.rotation.x = Math.PI / 2;
-      lens.position.y = -0.33;
-      fixtureGroup.add(lens);
-      lensRefs.push(lens);
-
-      // Stem
-      const stemGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.15, 6);
-      const stem = new THREE.Mesh(stemGeo, trackMat);
-      stem.position.y = 0.12;
-      fixtureGroup.add(stem);
-
-      // Actual PointLight from each fixture
-      const bulbLight = new THREE.PointLight(0xffecd0, 2.0, 18, 1.5);
-      bulbLight.position.set(0, -0.5, 0);
-      bulbLight.castShadow = false;
-      fixtureGroup.add(bulbLight);
-      fixtureLights.push(bulbLight);
-
-      roomGroup.add(fixtureGroup);
-    }
-  });
-
-  return { fixtureLights, lensRefs };
-}
-
-/* ── 3D Power socket/switch on wall ── */
-function createPowerSwitch(scene, roomGroup) {
-  const switchGroup = new THREE.Group();
-  // Position on right wall, near entrance, at hand height
-  switchGroup.position.set(9.75, 2.5, 5);
-  switchGroup.rotation.y = -Math.PI / 2;
-
-  // Wall plate
-  const plateMat = new THREE.MeshStandardMaterial({
-    color: 0xe8e0d0,
-    roughness: 0.5,
-    metalness: 0.05,
-  });
-  const plateGeo = new THREE.BoxGeometry(0.4, 0.6, 0.04);
-  const plate = new THREE.Mesh(plateGeo, plateMat);
-  switchGroup.add(plate);
-
-  // Button
-  const buttonMat = new THREE.MeshStandardMaterial({
-    color: 0xcc4444,
-    roughness: 0.3,
-    metalness: 0.15,
-    emissive: 0xff3333,
-    emissiveIntensity: 0.3,
-  });
-  const buttonGeo = new THREE.CylinderGeometry(0.1, 0.1, 0.05, 16);
-  const button = new THREE.Mesh(buttonGeo, buttonMat);
-  button.rotation.x = Math.PI / 2;
-  button.position.z = 0.035;
-  button.userData.isPowerSwitch = true;
-  switchGroup.add(button);
-
-  // Small indicator LED (green = on)
-  const ledMat = new THREE.MeshStandardMaterial({
-    color: 0x00ff00,
-    emissive: 0x00ff00,
-    emissiveIntensity: 0.8,
-    roughness: 0.1,
-  });
-  const ledGeo = new THREE.SphereGeometry(0.025, 8, 8);
-  const led = new THREE.Mesh(ledGeo, ledMat);
-  led.position.set(0, -0.2, 0.03);
-  switchGroup.add(led);
-
-  roomGroup.add(switchGroup);
-
-  return { button, led, buttonMat };
-}
-
-function createDustField() {
-  const count = 260;
-  const positions = new Float32Array(count * 3);
-  const geometry = new THREE.BufferGeometry();
-
-  for (let index = 0; index < count; index += 1) {
-    positions[index * 3] = (Math.random() - 0.5) * 18;
-    positions[index * 3 + 1] = Math.random() * 12 + 1.2;
-    positions[index * 3 + 2] = -Math.random() * 92 + 2;
-  }
-
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-
-  const material = new THREE.PointsMaterial({
-    color: 0xf7d7a1,
-    size: 0.08,
-    transparent: true,
-    opacity: 0.22,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-
-  return new THREE.Points(geometry, material);
-}
-
+/**
+ * Creates the continuous 360-degree rounded gallery corridor matching shutabug.com,
+ * preserving all existing wall and floor paintings with scroll/drag/keyboard walk behavior.
+ */
 export function createMuseumExperience({
   canvas,
-  scrollRoot,
+  initialTheme = 'dark',
   onLoadingProgress = NOOP,
   onLoaded = NOOP,
   onArtworkChange = NOOP,
-  onLightToggle = NOOP,
+  onNavigationChange = NOOP,
   reducedMotion = false,
 }) {
+  let currentTheme = THEMES[initialTheme] ? initialTheme : 'dark';
+  const palette = THEMES[currentTheme];
+
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(CONFIG.colors.bg);
-  scene.fog = new THREE.FogExp2(CONFIG.colors.bg, reducedMotion ? 0.016 : 0.018);
+  scene.background = new THREE.Color(palette.bg);
+  scene.fog = null;
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: true,
-    alpha: true,
+    alpha: false,
     powerPreference: 'high-performance',
   });
 
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.65;
+  renderer.shadowMap.enabled = false;
+  renderer.toneMapping = THREE.NoToneMapping;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-  const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 100);
-  camera.position.set(0, 3.8, 12);
+  const aspect = window.innerWidth / window.innerHeight;
+  const camera = new THREE.PerspectiveCamera(aspect < 1 ? 65 : 48, aspect, 0.1, 220);
 
   let isDestroyed = false;
   let hoveredPainting = null;
-  let focusedGroup = null;
+  let focusedArt = null;
   let frameId = null;
 
+  const focusGoalPos = new THREE.Vector3();
+  const focusGoalLook = new THREE.Vector3();
+
   const pointer = new THREE.Vector2(10, 10);
+  const lookPointer = new THREE.Vector2(0, 0);
   const raycaster = new THREE.Raycaster();
   const paintings = [];
+  const innerFadeMaterials = [];
+  const lampMaterials = [];
+  const poolMaterials = [];
 
   const loadingManager = new THREE.LoadingManager();
   loadingManager.onProgress = (_url, loaded, total) => {
     onLoadingProgress(total === 0 ? 0 : loaded / total);
   };
-  loadingManager.onLoad = () => {
-    if (isDestroyed) {
-      return;
-    }
 
-    onLoadingProgress(1);
-    onLoaded();
-    requestAnimationFrame(() => ScrollTrigger.refresh());
+  let loadedFired = false;
+  const walk = {
+    phase: reducedMotion ? 'walk' : 'wait',
+    flyElapsed: 0,
+    flyDuration: 4.5,
+    flyFrom: -5.0,
+    flyTo: 0,
+    at: reducedMotion ? 0 : -5.0,
+    target: 0,
+    velocity: 0,
+    hasInteracted: false,
   };
 
-  const textureLoader = new THREE.TextureLoader(loadingManager);
+  const triggerLoaded = () => {
+    if (isDestroyed || loadedFired) {
+      return;
+    }
+    loadedFired = true;
+    onLoadingProgress(1);
+    onLoaded();
+    if (!reducedMotion && walk.phase === 'wait') {
+      walk.phase = 'flyin';
+      walk.flyElapsed = 0;
+    }
+  };
+
+  loadingManager.onLoad = triggerLoaded;
+  const loadFallbackTimer = window.setTimeout(triggerLoaded, 6000);
+
   const artworkLoader = new THREE.TextureLoader(loadingManager);
   artworkLoader.setCrossOrigin('anonymous');
 
+  /* ── Rounded Circular Corridor Architecture (no custom walls or ceiling) ── */
   const roomGroup = new THREE.Group();
-  const dustField = createDustField();
 
-  const floorTex = createTexture(textureLoader, renderer, floorPattern, 6, 24, Math.PI / 2);
-  const wallTex = createTexture(textureLoader, renderer, wallPattern, 2, 1);
-  const backWallTex = createTexture(textureLoader, renderer, wallPattern, 1.2, 2);
-
-  // Procedural wood-toned ceiling texture
-  const ceilingWoodTex = createCeilingTexture();
-
-  const floorMat = new THREE.MeshStandardMaterial({
-    map: floorTex,
-    color: CONFIG.colors.floor,
-    roughness: 0.28,
-    metalness: 0.05,
-    envMapIntensity: 1.1,
+  const outerWallMat = new THREE.MeshBasicMaterial({
+    color: palette.outerWall,
+    side: THREE.BackSide,
+    toneMapped: false,
   });
+  const outerWall = new THREE.Mesh(
+    new THREE.CylinderGeometry(OUTER_RADIUS, OUTER_RADIUS, WALL_HEIGHT, 160, 1, true),
+    outerWallMat,
+  );
+  outerWall.position.y = WALL_HEIGHT / 2;
+  roomGroup.add(outerWall);
 
-  const wallMat = new THREE.MeshStandardMaterial({
-    map: wallTex,
-    color: CONFIG.colors.wall,
-    roughness: 0.62,
-    metalness: 0,
+  const innerWallMat = new THREE.MeshBasicMaterial({
+    color: palette.innerWall,
+    side: THREE.FrontSide,
+    transparent: true,
+    opacity: reducedMotion ? 1 : 0,
+    toneMapped: false,
   });
+  innerFadeMaterials.push(innerWallMat);
+  const innerWall = new THREE.Mesh(
+    new THREE.CylinderGeometry(INNER_RADIUS, INNER_RADIUS, WALL_HEIGHT, 120, 1, true),
+    innerWallMat,
+  );
+  innerWall.position.y = WALL_HEIGHT / 2;
+  roomGroup.add(innerWall);
 
-  const backWallMat = new THREE.MeshStandardMaterial({
-    map: backWallTex,
-    color: CONFIG.colors.wall,
-    roughness: 0.62,
-    metalness: 0,
+  const floorMat = new THREE.MeshBasicMaterial({
+    color: palette.floor,
+    toneMapped: false,
   });
-
-  const ceilingMat = new THREE.MeshStandardMaterial({
-    map: ceilingWoodTex,
-    color: 0xc4a882,
-    roughness: 0.6,
-    metalness: 0.04,
-  });
-
-  const skirtingMat = new THREE.MeshStandardMaterial({
-    color: CONFIG.colors.skirting,
-    roughness: 0.32,
-    metalness: 0.16,
-  });
-
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 100), floorMat);
+  const floor = new THREE.Mesh(
+    new THREE.RingGeometry(INNER_RADIUS - FLOOR_OVERHANG, OUTER_RADIUS + FLOOR_OVERHANG, 160),
+    floorMat,
+  );
   floor.rotation.x = -Math.PI / 2;
-  floor.position.z = -40;
-  floor.receiveShadow = true;
+  floor.position.y = 0;
   roomGroup.add(floor);
 
-  const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(100, 15), wallMat);
-  leftWall.rotation.y = Math.PI / 2;
-  leftWall.position.set(-10, 7.5, -40);
-  leftWall.receiveShadow = true;
-  roomGroup.add(leftWall);
+  scene.add(roomGroup);
 
-  const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(100, 15), wallMat);
-  rightWall.rotation.y = -Math.PI / 2;
-  rightWall.position.set(10, 7.5, -40);
-  rightWall.receiveShadow = true;
-  roomGroup.add(rightWall);
+  /* ── Soft uniform fill light only for 3D painting frames/mats ── */
+  const ambientLight = new THREE.AmbientLight(0xffffff, 1.5);
+  scene.add(ambientLight);
+  const hemiLight = new THREE.HemisphereLight(0xfffaf0, 0xd8d3c9, 0.9);
+  scene.add(hemiLight);
 
-  const backWall = new THREE.Mesh(new THREE.PlaneGeometry(20, 15), backWallMat);
-  backWall.position.set(0, 7.5, -90);
-  backWall.receiveShadow = true;
-  roomGroup.add(backWall);
+  const wallLampTexture = createWallLampTexture();
+  const floorPoolTexture = createFloorPoolTexture();
 
-  const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(30, 100), ceilingMat);
-  ceiling.rotation.x = Math.PI / 2;
-  ceiling.position.set(0, 15, -40);
-  roomGroup.add(ceiling);
+  const addWallLightWash = (artwork, angle, side, centerY) => {
+    const isOuter = side === 'outer';
+    const radius = isOuter ? OUTER_RADIUS - 0.04 : INNER_RADIUS + 0.04;
+    const haloWidth = Math.max(9.0, artwork.width * 1.85);
+    const haloHeight = Math.min(WALL_HEIGHT - 0.4, Math.max(9.5, artwork.height + 3.8));
+    const thetaLength = haloWidth / radius;
+    const thetaStart = angle - thetaLength / 2;
 
-  // Add 3D track light fixtures to the ceiling
-  const { fixtureLights, lensRefs } = createTrackLights(scene, roomGroup);
+    const lampGeo = new THREE.CylinderGeometry(
+      radius,
+      radius,
+      haloHeight,
+      24,
+      1,
+      true,
+      thetaStart,
+      thetaLength,
+    );
+    const lampMat = new THREE.MeshBasicMaterial({
+      map: wallLampTexture,
+      transparent: true,
+      opacity: palette.lampOpacity,
+      side: isOuter ? THREE.BackSide : THREE.FrontSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    lampMaterials.push(lampMat);
+    if (!isOuter) {
+      innerFadeMaterials.push(lampMat);
+    }
 
-  // Add power switch to the wall
-  const powerSwitch = createPowerSwitch(scene, roomGroup);
-  let lightsOn = true;
+    const clampedY = Math.max(
+      haloHeight / 2 + 0.2,
+      Math.min(WALL_HEIGHT - haloHeight / 2 - 0.2, centerY + 0.35),
+    );
+    const lampMesh = new THREE.Mesh(lampGeo, lampMat);
+    lampMesh.position.y = clampedY;
+    lampMesh.renderOrder = isOuter ? 1 : 2;
+    roomGroup.add(lampMesh);
 
-  // Store original light intensities for toggling
-  const originalIntensities = new Map();
+    if (isOuter) {
+      const poolGroup = new THREE.Group();
+      const poolRadius = OUTER_RADIUS - 3.6;
+      poolGroup.position.set(
+        poolRadius * Math.sin(angle),
+        0.02,
+        poolRadius * Math.cos(angle),
+      );
+      poolGroup.rotation.y = angle + Math.PI;
 
-  const createSkirting = (width, x, z, rotationY = 0) => {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, 0.4, 0.1), skirtingMat);
-    mesh.position.set(x, 0.2, z);
-    mesh.rotation.y = rotationY;
-    mesh.receiveShadow = true;
-    roomGroup.add(mesh);
+      const poolMat = new THREE.MeshBasicMaterial({
+        map: floorPoolTexture,
+        transparent: true,
+        opacity: palette.poolOpacity,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      poolMaterials.push(poolMat);
+
+      const poolMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(Math.max(8.5, artwork.width * 1.55), 6.5),
+        poolMat,
+      );
+      poolMesh.rotation.x = -Math.PI / 2;
+      poolMesh.renderOrder = 1;
+      poolGroup.add(poolMesh);
+      roomGroup.add(poolGroup);
+    }
   };
 
-  createSkirting(100, -10, -40, Math.PI / 2);
-  createSkirting(100, 10, -40, Math.PI / 2);
-  createSkirting(20, 0, -90);
+  const createPainting = (artwork, placement) => {
+    const { angle, side, radialOffset = 0, labelLocation } = placement;
+    const isFloor = side === 'floor';
+    const isInner = side === 'inner';
+    const displayLocation = labelLocation || artwork.location;
 
-  const allSceneLights = [];
-
-  const hemisphere = new THREE.HemisphereLight(
-    CONFIG.colors.ambientSky,
-    CONFIG.colors.ambientGround,
-    2.8,
-  );
-  scene.add(hemisphere);
-  allSceneLights.push(hemisphere);
-
-  // General ambient fill so the room never goes black
-  const ambientFill = new THREE.AmbientLight(0xfff5e6, 0.6);
-  scene.add(ambientFill);
-  allSceneLights.push(ambientFill);
-
-  const atmosphereLight = new THREE.PointLight(0xdfc89a, 3.0, 100, 1.2);
-  atmosphereLight.position.set(0, 12, -44);
-  atmosphereLight.castShadow = false;
-  scene.add(atmosphereLight);
-  allSceneLights.push(atmosphereLight);
-
-  // Extra fill lights along the corridor for even illumination
-  const fillPositions = [
-    [0, 13, -10],
-    [0, 13, -25],
-    [0, 13, -55],
-    [0, 13, -75],
-  ];
-  fillPositions.forEach((pos) => {
-    const fill = new THREE.PointLight(0xffecd0, 1.8, 40, 1.4);
-    fill.position.set(...pos);
-    fill.castShadow = false;
-    scene.add(fill);
-    allSceneLights.push(fill);
-  });
-
-  [
-    { position: [0, 18, -10], target: [0, 0, -10] },
-    { position: [0, 18, -30], target: [0, 0, -30] },
-    { position: [0, 18, -50], target: [0, 0, -50] },
-    { position: [0, 18, -70], target: [0, 0, -70] },
-  ].forEach(({ position, target }, idx) => {
-    const light = new THREE.SpotLight(0xeef4ff, 1.8, 50, 1.0, 0.8, 0.9);
-    light.position.set(...position);
-    light.target.position.set(...target);
-    light.castShadow = idx === 0 || idx === 3;
-    if (light.castShadow) {
-      light.shadow.bias = -0.0003;
-      light.shadow.mapSize.set(512, 512);
-    }
-    scene.add(light);
-    scene.add(light.target);
-    allSceneLights.push(light);
-  });
-
-  // Store original intensities after all lights are created
-  allSceneLights.forEach((l) => originalIntensities.set(l, l.intensity));
-  fixtureLights.forEach((l) => originalIntensities.set(l, l.intensity));
-
-  const createPainting = (artwork, onFloor = false) => {
     const group = new THREE.Group();
-    group.position.set(...artwork.position);
-    group.rotation.set(...artwork.rotation);
-    group.userData.originalPos = group.position.clone();
-    group.userData.originalRot = group.rotation.clone();
-    group.userData.originalScale = new THREE.Vector3(1, 1, 1);
 
-    // Consistent frame border (0.2 on each side)
+    if (isFloor) {
+      const floorRadius = CENTER_RADIUS + radialOffset;
+      group.position.set(
+        floorRadius * Math.sin(angle),
+        0.09,
+        floorRadius * Math.cos(angle),
+      );
+      group.rotation.order = 'YXZ';
+      group.rotation.set(-Math.PI / 2, angle - Math.PI / 2, 0);
+    } else {
+      const centerY = artwork.height > 6 ? 5.55 : 5.3;
+
+      if (isInner) {
+        group.position.set(
+          INNER_RADIUS * Math.sin(angle),
+          centerY,
+          INNER_RADIUS * Math.cos(angle),
+        );
+        group.rotation.set(0, angle, 0);
+      } else {
+        group.position.set(
+          OUTER_RADIUS * Math.sin(angle),
+          centerY,
+          OUTER_RADIUS * Math.cos(angle),
+        );
+        group.rotation.set(0, angle + Math.PI, 0);
+      }
+
+      addWallLightWash(artwork, angle, side, centerY);
+    }
+
     const frameBorder = 0.2;
-    const frame = new THREE.Mesh(
-      new THREE.BoxGeometry(artwork.width + frameBorder * 2, artwork.height + frameBorder * 2, 0.14),
-      new THREE.MeshStandardMaterial({
-        color: 0x171311,
-        roughness: 0.22,
-        metalness: 0.24,
-      }),
+    const wallRadius = isInner ? INNER_RADIUS : OUTER_RADIUS;
+
+    const frameGeo = new THREE.BoxGeometry(
+      artwork.width + frameBorder * 2,
+      artwork.height + frameBorder * 2,
+      0.14,
+      isFloor ? 1 : 16,
+      1,
+      1,
     );
-    frame.castShadow = true;
-    frame.receiveShadow = true;
+    if (!isFloor) {
+      curveGeometryToWall(frameGeo, wallRadius, isInner, 0.08);
+    }
+
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x171311,
+      roughness: 0.25,
+      metalness: 0.2,
+      transparent: isInner,
+      opacity: isInner && !reducedMotion ? 0 : 1,
+    });
+    const frame = new THREE.Mesh(frameGeo, frameMat);
     group.add(frame);
 
-    // Mount (mat border)
-    const mount = new THREE.Mesh(
-      new THREE.PlaneGeometry(artwork.width + 0.08, artwork.height + 0.08),
-      new THREE.MeshStandardMaterial({
-        color: 0xe7ddcd,
-        roughness: 0.78,
-        metalness: 0.02,
-      }),
+    const mountGeo = new THREE.PlaneGeometry(
+      artwork.width + 0.08,
+      artwork.height + 0.08,
+      isFloor ? 1 : 16,
+      1,
     );
-    mount.position.z = 0.072;
+    if (!isFloor) {
+      curveGeometryToWall(mountGeo, wallRadius, isInner, 0.153);
+    }
+
+    const mountMat = new THREE.MeshStandardMaterial({
+      color: 0xe7ddcd,
+      roughness: 0.78,
+      metalness: 0.02,
+      transparent: isInner,
+      opacity: isInner && !reducedMotion ? 0 : 1,
+    });
+    const mount = new THREE.Mesh(mountGeo, mountMat);
+    if (isFloor) {
+      mount.position.z = 0.072;
+    }
     mount.renderOrder = 1;
     group.add(mount);
 
-    // Art canvas
-    const artMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(artwork.width, artwork.height),
-      new THREE.MeshStandardMaterial({
-        color: 0x302821,
-        roughness: 0.48,
-        metalness: 0.02,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      }),
+    const artGeo = new THREE.PlaneGeometry(
+      artwork.width,
+      artwork.height,
+      isFloor ? 1 : 16,
+      1,
     );
-    artMesh.position.z = 0.08;
+    if (!isFloor) {
+      curveGeometryToWall(artGeo, wallRadius, isInner, 0.16);
+    }
+
+    const artMat = new THREE.MeshBasicMaterial({
+      color: 0x302821,
+      toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      transparent: isInner,
+      opacity: isInner && !reducedMotion ? 0 : 1,
+    });
+    const artMesh = new THREE.Mesh(artGeo, artMat);
+    if (isFloor) {
+      artMesh.position.z = 0.08;
+    }
     artMesh.renderOrder = 2;
-    artMesh.castShadow = false;
-    artMesh.receiveShadow = false;
     artMesh.userData = {
       ...artwork,
+      location: displayLocation,
       isArt: true,
       parentGroup: group,
-      isFloor: onFloor,
+      isFloor,
+      angle,
     };
     group.add(artMesh);
     paintings.push(artMesh);
 
-    // 3D museum label (nameplate below painting)
-    if (!onFloor) {
-      const label = createMuseumLabel(artwork);
-      group.add(label);
-      group.userData.label = label;
+    if (isInner) {
+      innerFadeMaterials.push(frameMat, mountMat, artMat);
     }
 
-    if (!onFloor) {
-      const spotlight = new THREE.SpotLight(CONFIG.colors.spotlight, 6, 28, 0.6, 0.6, 0.9);
-      const lightOffset = new THREE.Vector3(0, 2.2, 4);
-      lightOffset.applyEuler(group.rotation);
-      spotlight.position.copy(group.position.clone().add(lightOffset));
-      spotlight.target = artMesh;
-      spotlight.castShadow = false;
-      scene.add(spotlight);
-      allSceneLights.push(spotlight);
-      originalIntensities.set(spotlight, spotlight.intensity);
+    if (!isFloor) {
+      const label = createMuseumLabel(artwork, displayLocation);
+      group.add(label);
+      group.userData.label = label;
     }
 
     artworkLoader.load(
@@ -702,25 +627,92 @@ export function createMuseumExperience({
     scene.add(group);
   };
 
-  wallArtworks.forEach((artwork) => createPainting(artwork, false));
-  floorArtworks.forEach((artwork) => createPainting(artwork, true));
+  WALL_BAY_LAYOUT.forEach((layout) => {
+    const artwork = wallArtworks[layout.artworkIndex];
+    if (artwork) {
+      createPainting(artwork, layout);
+    }
+  });
 
-  scene.add(roomGroup);
-  scene.add(dustField);
+  FLOOR_BAY_LAYOUT.forEach((layout) => {
+    const artwork = floorArtworks[layout.artworkIndex];
+    if (artwork) {
+      createPainting(artwork, { ...layout, side: 'floor', labelLocation: artwork.location });
+    }
+  });
 
-  const updatePointer = (event) => {
-    if (!(event.target instanceof Element)) {
+  /* ── Interaction, Walk & Camera Control (shutabug.com behavior) ── */
+  let isDragging = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let lastDragX = 0;
+  let lastDragY = 0;
+  let dragDistance = 0;
+
+  const markUserInteracted = () => {
+    if (walk.phase !== 'walk') {
+      walk.phase = 'walk';
+      walk.target = walk.at;
+    }
+    walk.hasInteracted = true;
+  };
+
+  const showLabel = (group) => {
+    const label = group?.userData?.label;
+    if (!label || label.visible) {
       return;
     }
+    label.visible = true;
+    label.position.y = -0.1;
+    label.children.forEach((child) => {
+      if (child.material) {
+        child.material.transparent = true;
+        child.material.opacity = 0;
+      }
+    });
+    gsap.to(label.position, {
+      y: 0,
+      duration: 0.4,
+      ease: 'power2.out',
+    });
+    label.children.forEach((child) => {
+      if (child.material) {
+        gsap.to(child.material, { opacity: 1, duration: 0.35, delay: 0.05 });
+      }
+    });
+  };
 
-    const isUiElement = Boolean(event.target.closest('[data-ui-lock]'));
-    if (isUiElement) {
-      pointer.set(10, 10);
+  const hideLabel = (group) => {
+    const label = group?.userData?.label;
+    if (!label || !label.visible) {
       return;
     }
+    gsap.to(label.position, {
+      y: -0.1,
+      duration: 0.25,
+      ease: 'power2.in',
+      onComplete: () => {
+        label.visible = false;
+      },
+    });
+    label.children.forEach((child) => {
+      if (child.material) {
+        gsap.to(child.material, { opacity: 0, duration: 0.2 });
+      }
+    });
+  };
 
-    pointer.x = (event.clientX / window.innerWidth) * 2 - 1;
-    pointer.y = -(event.clientY / window.innerHeight) * 2 + 1;
+  const emitArtworkInfo = (artMesh) => {
+    if (!artMesh) {
+      onArtworkChange(null);
+      return;
+    }
+    onArtworkChange({
+      title: artMesh.userData.title,
+      desc: artMesh.userData.desc,
+      chapter: artMesh.userData.chapter,
+      location: artMesh.userData.location,
+    });
   };
 
   const clearHover = () => {
@@ -728,10 +720,10 @@ export function createMuseumExperience({
       return;
     }
 
-    const group = hoveredPainting.userData.parentGroup;
+    const prevArt = hoveredPainting;
+    const group = prevArt.userData.parentGroup;
 
-    if (!focusedGroup || focusedGroup !== group) {
-      // Scale the whole group back (frame + art + label)
+    if (!focusedArt || focusedArt !== prevArt) {
       gsap.to(group.scale, {
         x: 1,
         y: 1,
@@ -739,257 +731,247 @@ export function createMuseumExperience({
         duration: 0.35,
         ease: 'power2.out',
       });
-    }
-
-    // Hide 3D label
-    if (group.userData.label) {
-      gsap.to(group.userData.label.position, {
-        y: -0.1,
-        duration: 0.25,
-        ease: 'power2.in',
-        onComplete: () => { group.userData.label.visible = false; },
-      });
-      group.userData.label.children.forEach((child) => {
-        if (child.material) {
-          gsap.to(child.material, { opacity: 0, duration: 0.2 });
-        }
-      });
+      hideLabel(group);
     }
 
     hoveredPainting = null;
-    onArtworkChange(null);
-    document.body.style.cursor = '';
+    if (focusedArt) {
+      emitArtworkInfo(focusedArt);
+    } else {
+      onArtworkChange(null);
+    }
+    document.body.style.cursor = isDragging ? 'grabbing' : 'grab';
   };
 
-  const focusOnPainting = (group) => {
-    focusedGroup = group;
+  const focusOnPainting = (artMesh) => {
+    if (focusedArt && focusedArt !== artMesh) {
+      const prevGroup = focusedArt.userData.parentGroup;
+      if (prevGroup !== hoveredPainting?.userData?.parentGroup) {
+        hideLabel(prevGroup);
+      }
+    }
 
-    // Calculate position to perfectly center painting on screen
-    const artData = group.children.find((c) => c.userData?.isArt)?.userData;
-    const artWidth = artData?.width || 2;
-    const artHeight = artData?.height || 1.5;
-
-    // Determine distance needed so painting fills ~60% of viewport height
-    const fovRad = (camera.fov * Math.PI) / 180;
-    const viewportFraction = 0.55;
-    const distForHeight = (artHeight / viewportFraction) / (2 * Math.tan(fovRad / 2));
-    const distForWidth = (artWidth / viewportFraction) / (2 * Math.tan(fovRad / 2) * camera.aspect);
-    const dist = Math.max(distForHeight, distForWidth);
-
-    // Target: directly in front of camera center, but avoid floor clipping
-    const cameraDir = new THREE.Vector3();
-    camera.getWorldDirection(cameraDir);
-    const targetPos = camera.position.clone().add(cameraDir.multiplyScalar(dist));
-
-    // Ensure bottom of artwork (including frame and label buffer) clears the floor (y=0)
-    const frameBorder = 0.2;
-    const labelHeight = 0.45;
-    const floorPadding = 0.6; // Keep it safely above the floor texture
-    const minCenterY = (artHeight / 2) + frameBorder + labelHeight + floorPadding;
-
-    // Rotation: face the camera perfectly
-    const targetRot = new THREE.Euler(
-      camera.rotation.x,
-      camera.rotation.y,
-      camera.rotation.z,
-    );
-
-    gsap.to(group.position, {
-      x: targetPos.x,
-      y: Math.max(targetPos.y, minCenterY),
-      z: targetPos.z,
-      duration: 1.0,
-      ease: 'museum-reveal',
-    });
-
+    focusedArt = artMesh;
+    const group = artMesh.userData.parentGroup;
     gsap.to(group.scale, {
       x: 1,
       y: 1,
       z: 1,
-      duration: 1.0,
-      ease: 'museum-reveal',
+      duration: 0.35,
+      ease: 'power2.out',
     });
+    showLabel(group);
+    emitArtworkInfo(artMesh);
 
-    gsap.to(group.rotation, {
-      x: targetRot.x,
-      y: targetRot.y,
-      z: targetRot.z,
-      duration: 1.0,
-      ease: 'museum-reveal',
-    });
+    const artWidth = artMesh.userData.width || 2;
+    const artHeight = artMesh.userData.height || 1.5;
+    const fovRad = (camera.fov * Math.PI) / 180;
+    const totalW = artWidth + 0.8;
+    const totalH = artHeight + (artMesh.userData.isFloor ? 0.6 : 1.5);
+    const distH = totalH / 0.72 / (2 * Math.tan(fovRad / 2));
+    const distW = totalW / 0.76 / (2 * Math.tan(fovRad / 2) * camera.aspect);
+    const maxCorridorSpan = OUTER_RADIUS - INNER_RADIUS - 2.0;
+    const dist = Math.min(maxCorridorSpan, Math.max(distH, distW));
+
+    const worldPos = new THREE.Vector3();
+    group.getWorldPosition(worldPos);
+
+    if (artMesh.userData.isFloor) {
+      const a = artMesh.userData.angle;
+      const tangentX = Math.cos(a);
+      const tangentZ = -Math.sin(a);
+      focusGoalLook.copy(worldPos);
+      focusGoalPos.set(
+        worldPos.x - tangentX * (dist * 0.42),
+        worldPos.y + dist * 0.92,
+        worldPos.z - tangentZ * (dist * 0.42),
+      );
+    } else {
+      const worldQuat = new THREE.Quaternion();
+      group.getWorldQuaternion(worldQuat);
+      const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(worldQuat).normalize();
+      focusGoalLook.set(worldPos.x, worldPos.y - 0.35, worldPos.z);
+      focusGoalPos.copy(worldPos).addScaledVector(normal, dist);
+      focusGoalPos.y = Math.max(EYE_HEIGHT * 0.85, worldPos.y - 0.15);
+    }
   };
 
-  const closePainting = (group) => {
-    if (!group?.userData?.originalPos || !group?.userData?.originalRot) {
+  const closeFocus = () => {
+    if (!focusedArt) {
+      return;
+    }
+    const prevArt = focusedArt;
+    focusedArt = null;
+    if (hoveredPainting !== prevArt) {
+      hideLabel(prevArt.userData.parentGroup);
+    }
+    if (hoveredPainting) {
+      emitArtworkInfo(hoveredPainting);
+    } else {
+      onArtworkChange(null);
+    }
+  };
+
+  const handlePointerDown = (event) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') {
+      return;
+    }
+    if (event.target instanceof Element && event.target.closest('[data-ui-lock]')) {
       return;
     }
 
-    gsap.to(group.position, {
-      x: group.userData.originalPos.x,
-      y: group.userData.originalPos.y,
-      z: group.userData.originalPos.z,
-      duration: 0.85,
-      ease: 'power2.inOut',
-    });
-
-    gsap.to(group.rotation, {
-      x: group.userData.originalRot.x,
-      y: group.userData.originalRot.y,
-      z: group.userData.originalRot.z,
-      duration: 0.85,
-      ease: 'power2.inOut',
-    });
-
-    gsap.to(group.scale, {
-      x: 1,
-      y: 1,
-      z: 1,
-      duration: 0.85,
-      ease: 'power2.inOut',
-    });
-
-    focusedGroup = null;
+    isDragging = true;
+    dragStartX = event.clientX;
+    dragStartY = event.clientY;
+    lastDragX = event.clientX;
+    lastDragY = event.clientY;
+    dragDistance = 0;
+    document.body.style.cursor = 'grabbing';
   };
 
-  // Toggle lights function
-  const toggleLights = () => {
-    lightsOn = !lightsOn;
-    const factor = lightsOn ? 1.0 : 0.4; // off = 60% darker
+  const handlePointerMove = (event) => {
+    const normX = (event.clientX / window.innerWidth) * 2 - 1;
+    const normY = -(event.clientY / window.innerHeight) * 2 + 1;
 
-    allSceneLights.forEach((light) => {
-      const orig = originalIntensities.get(light);
-      if (orig !== undefined) {
-        gsap.to(light, { intensity: orig * factor, duration: 0.6, ease: 'power2.inOut' });
+    lookPointer.set(normX, normY);
+
+    if (isDragging) {
+      const dx = event.clientX - lastDragX;
+      const dy = event.clientY - lastDragY;
+      lastDragX = event.clientX;
+      lastDragY = event.clientY;
+      dragDistance = Math.hypot(event.clientX - dragStartX, event.clientY - dragStartY);
+
+      if (dragDistance > 4) {
+        markUserInteracted();
+        if (focusedArt) {
+          closeFocus();
+        }
+        walk.target += -dx * 0.0028 - dy * 0.0018;
       }
-    });
+      return;
+    }
 
-    fixtureLights.forEach((light) => {
-      const orig = originalIntensities.get(light);
-      if (orig !== undefined) {
-        gsap.to(light, { intensity: orig * factor, duration: 0.6, ease: 'power2.inOut' });
+    if (event.target instanceof Element && event.target.closest('[data-ui-lock]')) {
+      pointer.set(10, 10);
+      return;
+    }
+
+    pointer.set(normX, normY);
+  };
+
+  const handlePointerUp = () => {
+    if (!isDragging) {
+      return;
+    }
+    isDragging = false;
+    document.body.style.cursor = hoveredPainting ? 'pointer' : 'grab';
+  };
+
+  const handleWheel = (event) => {
+    if (event.target instanceof Element && event.target.closest('[data-ui-lock]')) {
+      return;
+    }
+
+    event.preventDefault();
+    markUserInteracted();
+
+    if (focusedArt) {
+      closeFocus();
+    }
+
+    let delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+    if (event.deltaMode === 1) {
+      delta *= 32;
+    } else if (event.deltaMode === 2) {
+      delta *= window.innerHeight;
+    }
+
+    const clamped = Math.max(-240, Math.min(240, delta));
+    walk.target += clamped * 0.0012;
+  };
+
+  const handleKeyDown = (event) => {
+    if (event.key === 'Escape' && focusedArt) {
+      closeFocus();
+      return;
+    }
+
+    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      markUserInteracted();
+      if (focusedArt) {
+        closeFocus();
       }
-    });
-
-    // Toggle lens emissive
-    lensRefs.forEach((lens) => {
-      gsap.to(lens.material, {
-        emissiveIntensity: lightsOn ? 1.5 : 0.1,
-        duration: 0.4,
-      });
-    });
-
-    // Toggle LED color
-    const ledColor = lightsOn ? 0x00ff00 : 0xff0000;
-    powerSwitch.led.material.color.setHex(ledColor);
-    powerSwitch.led.material.emissive.setHex(ledColor);
-
-    // Toggle button color
-    gsap.to(powerSwitch.buttonMat, {
-      emissiveIntensity: lightsOn ? 0.3 : 0.1,
-      duration: 0.3,
-    });
-
-    // Update tone mapping for darker feel
-    gsap.to(renderer, {
-      toneMappingExposure: lightsOn ? 1.65 : 0.7,
-      duration: 0.8,
-      ease: 'power2.inOut',
-    });
-
-    onLightToggle(lightsOn);
+      walk.target += 0.18;
+    } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      markUserInteracted();
+      if (focusedArt) {
+        closeFocus();
+      }
+      walk.target -= 0.18;
+    }
   };
 
   const handleClick = (event) => {
+    if (dragDistance > 6) {
+      dragDistance = 0;
+      return;
+    }
     if (!(event.target instanceof Element) || event.target.closest('[data-ui-lock]')) {
       return;
     }
 
-    // Check if clicked on power switch
-    raycaster.setFromCamera(pointer, camera);
-    const switchHits = raycaster.intersectObject(powerSwitch.button);
-    if (switchHits.length > 0) {
-      toggleLights();
-      // Animate button press
-      gsap.to(powerSwitch.button.position, {
-        z: 0.015,
-        duration: 0.1,
-        yoyo: true,
-        repeat: 1,
-        ease: 'power2.inOut',
-      });
-      return;
-    }
-
     if (!hoveredPainting) {
-      if (focusedGroup) {
-        closePainting(focusedGroup);
+      if (focusedArt) {
+        closeFocus();
       }
       return;
     }
 
-    const { parentGroup } = hoveredPainting.userData;
-
-    if (focusedGroup && focusedGroup !== parentGroup) {
-      closePainting(focusedGroup);
-    }
-
-    if (focusedGroup === parentGroup) {
-      closePainting(parentGroup);
+    if (focusedArt === hoveredPainting) {
+      closeFocus();
       return;
     }
 
-    focusOnPainting(parentGroup);
+    focusOnPainting(hoveredPainting);
   };
-
-  const handleScroll = () => {
-    if (focusedGroup) {
-      closePainting(focusedGroup);
-    }
-  };
-
-  const masterTimeline = gsap.timeline({
-    defaults: { ease: 'power2.inOut' },
-    scrollTrigger: {
-      trigger: scrollRoot,
-      start: 'top top',
-      end: 'bottom bottom',
-      scrub: reducedMotion ? false : 1.4,
-      invalidateOnRefresh: true,
-    },
-  });
-
-  masterTimeline
-    .to(camera.position, { x: -4, y: 3.8, z: -8, duration: 4 }, 0)
-    .to(camera.rotation, { y: -0.48, duration: 3 }, 0)
-    .to(camera.position, { x: 4, y: 3.8, z: -12, duration: 4 }, 4)
-    .to(camera.rotation, { y: 0.48, duration: 3 }, 4)
-    .to(camera.position, { x: -4, y: 3.8, z: -20, duration: 4 }, 8)
-    .to(camera.rotation, { y: -0.48, duration: 3 }, 8)
-    .to(camera.position, { x: 4, y: 3.8, z: -28, duration: 4 }, 12)
-    .to(camera.rotation, { y: 0.48, duration: 3 }, 12)
-    .to(camera.position, { x: -4, y: 3.8, z: -35, duration: 4 }, 16)
-    .to(camera.rotation, { y: -0.48, duration: 3 }, 16)
-    .to(camera.position, { x: 4, y: 3.8, z: -45, duration: 4 }, 20)
-    .to(camera.rotation, { y: 0.48, duration: 3 }, 20)
-    .to(camera.rotation, { y: 0, duration: 2 }, 24)
-    .to(camera.position, { x: 0, y: 3.8, z: -84, duration: 5, ease: 'power1.out' }, 24);
 
   const handleResize = () => {
-    const aspect = window.innerWidth / window.innerHeight;
-    camera.aspect = aspect;
-
-    // Adjust FOV for mobile (portrait) to keep the gallery corridor feeling spacious
-    if (aspect < 1) {
-      camera.fov = 65; // Wider field for narrow screens
-    } else {
-      camera.fov = 48; // Standard cinematic field for landscape
-    }
-
+    const nextAspect = window.innerWidth / window.innerHeight;
+    camera.aspect = nextAspect;
+    camera.fov = nextAspect < 1 ? 65 : 48;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    ScrollTrigger.refresh();
   };
+
+  // Set initial camera coordinates at center of rotunda (or centerline if reducedMotion)
+  const initialR = reducedMotion ? CENTER_RADIUS : CENTER_RADIUS / Math.sqrt(10);
+  const initialAngle = reducedMotion ? 0 : -Math.atan(3);
+  camera.position.set(
+    initialR * Math.sin(initialAngle),
+    EYE_HEIGHT,
+    initialR * Math.cos(initialAngle),
+  );
+
+  const goalPos = new THREE.Vector3();
+  const goalLook = new THREE.Vector3();
+  const smoothedLook = new THREE.Vector3(
+    CENTER_RADIUS * Math.sin(0.32),
+    LOOK_HEIGHT,
+    CENTER_RADIUS * Math.cos(0.32),
+  );
+  camera.lookAt(smoothedLook);
+
+  let lastTime = performance.now();
+  let lastProgressEmit = -1;
+  let lastMovingEmit = false;
+  let lastInteractedEmit = false;
+  let innerMaterialsSolid = reducedMotion;
+
+  document.body.style.cursor = 'grab';
 
   const animate = () => {
     if (isDestroyed) {
@@ -998,113 +980,245 @@ export function createMuseumExperience({
 
     frameId = requestAnimationFrame(animate);
 
-    raycaster.setFromCamera(pointer, camera);
+    const now = performance.now();
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) * 0.001));
+    const elapsed = now * 0.001;
+    lastTime = now;
 
-    // Check power switch hover
-    const switchHits = raycaster.intersectObject(powerSwitch.button);
-    const intersections = raycaster.intersectObjects(paintings);
+    // ── Walk & Fly-In Camera Kinematics ──
+    const damp = Math.min(1, dt * (reducedMotion ? 20 : 2.4));
 
-    if (switchHits.length > 0) {
-      document.body.style.cursor = 'pointer';
-      if (hoveredPainting) clearHover();
-    } else if (intersections.length > 0) {
-      const nextPainting = intersections[0].object;
+    if (focusedArt) {
+      const focusDamp = Math.min(1, dt * (reducedMotion ? 20 : 3.6));
+      camera.position.lerp(focusGoalPos, focusDamp);
+      smoothedLook.lerp(focusGoalLook, focusDamp);
+      camera.lookAt(smoothedLook);
+    } else if (walk.phase === 'wait') {
+      walk.at = walk.flyFrom;
+      goalPos.set(
+        (CENTER_RADIUS / Math.sqrt(10)) * Math.sin(walk.flyTo - Math.atan(3)),
+        EYE_HEIGHT,
+        (CENTER_RADIUS / Math.sqrt(10)) * Math.cos(walk.flyTo - Math.atan(3)),
+      );
+      goalLook.set(
+        CENTER_RADIUS * Math.sin(walk.at + 0.32),
+        LOOK_HEIGHT,
+        CENTER_RADIUS * Math.cos(walk.at + 0.32),
+      );
+      camera.position.copy(goalPos);
+      smoothedLook.copy(goalLook);
+      camera.lookAt(smoothedLook);
+    } else if (walk.phase === 'flyin') {
+      walk.flyElapsed += dt;
+      const t = Math.min(1, walk.flyElapsed / walk.flyDuration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      walk.at = walk.flyFrom + (walk.flyTo - walk.flyFrom) * eased;
 
-      if (hoveredPainting !== nextPainting) {
-        clearHover();
-        hoveredPainting = nextPainting;
-        document.body.style.cursor = 'pointer';
+      const bob = 0.012 * SCALE * Math.sin(1.4 * elapsed);
+      goalPos.set(
+        CENTER_RADIUS * Math.sin(walk.at),
+        EYE_HEIGHT + bob,
+        CENTER_RADIUS * Math.cos(walk.at),
+      );
+      const lookAngle = walk.at + 0.32 + 0.25 * lookPointer.x;
+      const lookY = LOOK_HEIGHT + 0.25 * SCALE * lookPointer.y;
+      goalLook.set(
+        CENTER_RADIUS * Math.sin(lookAngle),
+        lookY,
+        CENTER_RADIUS * Math.cos(lookAngle),
+      );
 
-        const parentGroup = hoveredPainting.userData.parentGroup;
+      camera.position.lerp(goalPos, damp);
+      smoothedLook.lerp(goalLook, damp);
+      camera.lookAt(smoothedLook);
 
-        if (focusedGroup !== parentGroup) {
-          // Subtle hover zoom on the whole frame group
-          gsap.to(parentGroup.scale, {
-            x: 1.02,
-            y: 1.02,
-            z: 1.02,
-            duration: 0.4,
-            ease: 'power2.out',
-          });
-        }
-
-        // Show 3D museum label
-        if (parentGroup.userData.label) {
-          const label = parentGroup.userData.label;
-          label.visible = true;
-          label.position.y = -0.1;
-          label.children.forEach((child) => {
-            if (child.material) {
-              child.material.transparent = true;
-              child.material.opacity = 0;
-            }
-          });
-          gsap.to(label.position, {
-            y: 0,
-            duration: 0.4,
-            ease: 'power2.out',
-          });
-          label.children.forEach((child) => {
-            if (child.material) {
-              gsap.to(child.material, { opacity: 1, duration: 0.35, delay: 0.05 });
-            }
-          });
-        }
-
-        onArtworkChange({
-          title: hoveredPainting.userData.title,
-          desc: hoveredPainting.userData.desc,
-          chapter: hoveredPainting.userData.chapter,
-          location: hoveredPainting.userData.location,
-        });
+      if (t >= 1) {
+        walk.phase = 'walk';
+        walk.target = walk.at;
       }
     } else {
-      clearHover();
+      if (!isDragging && !reducedMotion) {
+        walk.target += 0.0075 * dt;
+      }
+      const prevAt = walk.at;
+      walk.at += (walk.target - walk.at) * damp;
+      walk.velocity = (walk.at - prevAt) / dt;
+
+      const bob = reducedMotion ? 0 : 0.012 * SCALE * Math.sin(1.4 * elapsed);
+      goalPos.set(
+        CENTER_RADIUS * Math.sin(walk.at),
+        EYE_HEIGHT + bob,
+        CENTER_RADIUS * Math.cos(walk.at),
+      );
+
+      const lookAngle = walk.at + 0.32 + (reducedMotion ? 0 : 0.25 * lookPointer.x);
+      const lookY = LOOK_HEIGHT + (reducedMotion ? 0 : 0.25 * SCALE * lookPointer.y);
+      goalLook.set(
+        CENTER_RADIUS * Math.sin(lookAngle),
+        lookY,
+        CENTER_RADIUS * Math.cos(lookAngle),
+      );
+
+      camera.position.lerp(goalPos, damp);
+      smoothedLook.lerp(goalLook, damp);
+      camera.lookAt(smoothedLook);
     }
 
-    const time = performance.now() * 0.001;
+    // ── Smooth Inner-Wall Fade During Rotunda Fly-In ──
+    const radialDist = Math.hypot(camera.position.x, camera.position.z);
+    const fadeFactor = smoothstep(
+      radialDist,
+      INNER_RADIUS + 0.2 * SCALE,
+      INNER_RADIUS + 1.8 * SCALE,
+    );
 
-    // Slow gentle dust drift only — no light or glow animation to prevent flicker
-    dustField.rotation.y += 0.0004;
-    dustField.position.y = Math.sin(time * 0.5) * 0.05;
+    if (!innerMaterialsSolid || fadeFactor < 0.999) {
+      innerWallMat.opacity = fadeFactor;
+      for (let i = 0; i < innerFadeMaterials.length; i += 1) {
+        const mat = innerFadeMaterials[i];
+        if (mat !== innerWallMat) {
+          mat.opacity = lampMaterials.includes(mat)
+            ? THEMES[currentTheme].lampOpacity * fadeFactor
+            : fadeFactor;
+        }
+      }
+      if (fadeFactor >= 0.999 && walk.phase === 'walk') {
+        innerMaterialsSolid = true;
+      }
+    }
+
+    // ── Emit Normalized Loop Progress to HUD ──
+    if (walk.phase === 'walk') {
+      const normalizedProgress = (((walk.at % TWO_PI) + TWO_PI) % TWO_PI) / TWO_PI;
+      const isMoving = Math.abs(walk.target - walk.at) > 0.015;
+      if (
+        Math.abs(normalizedProgress - lastProgressEmit) > 0.005 ||
+        isMoving !== lastMovingEmit ||
+        walk.hasInteracted !== lastInteractedEmit
+      ) {
+        lastProgressEmit = normalizedProgress;
+        lastMovingEmit = isMoving;
+        lastInteractedEmit = walk.hasInteracted;
+        onNavigationChange({
+          progress: normalizedProgress,
+          velocity: walk.velocity,
+          isMoving,
+          hasInteracted: walk.hasInteracted,
+        });
+      }
+    }
+
+    // ── Painting Hover Raycast ──
+    if (!isDragging) {
+      raycaster.setFromCamera(pointer, camera);
+      const intersections = raycaster.intersectObjects(paintings);
+
+      if (intersections.length > 0) {
+        const nextPainting = intersections[0].object;
+
+        if (hoveredPainting !== nextPainting) {
+          clearHover();
+          hoveredPainting = nextPainting;
+          document.body.style.cursor = 'pointer';
+
+          const parentGroup = hoveredPainting.userData.parentGroup;
+
+          if (focusedArt !== hoveredPainting) {
+            gsap.to(parentGroup.scale, {
+              x: 1.02,
+              y: 1.02,
+              z: 1.02,
+              duration: 0.4,
+              ease: 'power2.out',
+            });
+          }
+
+          showLabel(parentGroup);
+          if (!focusedArt) {
+            emitArtworkInfo(hoveredPainting);
+          }
+        }
+      } else {
+        clearHover();
+      }
+    }
+
     renderer.render(scene, camera);
   };
 
-  window.addEventListener('pointermove', updatePointer);
+  window.addEventListener('pointerdown', handlePointerDown);
+  window.addEventListener('pointermove', handlePointerMove);
+  window.addEventListener('pointerup', handlePointerUp);
+  window.addEventListener('pointercancel', handlePointerUp);
+  window.addEventListener('wheel', handleWheel, { passive: false });
+  window.addEventListener('keydown', handleKeyDown);
   window.addEventListener('click', handleClick);
-  window.addEventListener('scroll', handleScroll, { passive: true });
   window.addEventListener('resize', handleResize);
 
   animate();
 
-  return () => {
-    isDestroyed = true;
+  return {
+    setTheme(nextTheme) {
+      if (!THEMES[nextTheme]) {
+        return;
+      }
+      currentTheme = nextTheme;
+      const nextPalette = THEMES[nextTheme];
+      scene.background.setHex(nextPalette.bg);
+      outerWallMat.color.setHex(nextPalette.outerWall);
+      innerWallMat.color.setHex(nextPalette.innerWall);
+      floorMat.color.setHex(nextPalette.floor);
+      lampMaterials.forEach((mat) => {
+        mat.opacity =
+          nextPalette.lampOpacity * (innerFadeMaterials.includes(mat) ? innerWallMat.opacity : 1);
+      });
+      poolMaterials.forEach((mat) => {
+        mat.opacity = nextPalette.poolOpacity;
+      });
+    },
+    stepAngle(deltaRad) {
+      markUserInteracted();
+      if (focusedArt) {
+        closeFocus();
+      }
+      walk.target += deltaRad;
+    },
+    destroy() {
+      isDestroyed = true;
+      window.clearTimeout(loadFallbackTimer);
 
-    window.removeEventListener('pointermove', updatePointer);
-    window.removeEventListener('click', handleClick);
-    window.removeEventListener('scroll', handleScroll);
-    window.removeEventListener('resize', handleResize);
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      window.removeEventListener('wheel', handleWheel);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('click', handleClick);
+      window.removeEventListener('resize', handleResize);
 
-    if (frameId) {
-      cancelAnimationFrame(frameId);
-    }
+      document.body.style.cursor = '';
 
-    masterTimeline.scrollTrigger?.kill();
-    masterTimeline.kill();
-    clearHover();
-
-    scene.traverse((object) => {
-      if (object.geometry) {
-        object.geometry.dispose();
+      if (frameId) {
+        cancelAnimationFrame(frameId);
       }
 
-      if (Array.isArray(object.material)) {
-        object.material.forEach(disposeMaterial);
-      } else if (object.material) {
-        disposeMaterial(object.material);
-      }
-    });
+      clearHover();
 
-    renderer.dispose();
+      scene.traverse((object) => {
+        if (object.geometry) {
+          object.geometry.dispose();
+        }
+
+        if (Array.isArray(object.material)) {
+          object.material.forEach(disposeMaterial);
+        } else if (object.material) {
+          disposeMaterial(object.material);
+        }
+      });
+
+      wallLampTexture.dispose();
+      floorPoolTexture.dispose();
+      renderer.dispose();
+    },
   };
 }
