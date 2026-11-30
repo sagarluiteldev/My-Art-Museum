@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { floorArtworks, wallArtworks } from '../data/museumData';
+import {
+  extraGalleryFrames,
+  floorArtworks,
+  galleryCollections,
+  wallArtworks,
+} from '../data/museumData';
 import { gsap } from '../lib/gsap';
 
 const SCALE = 3.5;
@@ -31,29 +36,81 @@ const THEMES = {
   },
 };
 
-// Distribute all 7 wall paintings around the full 360° rounded corridor so every
-// outer-wall gap stays <= 72° (well within the ~92° forward horizon) with zero empty stretches.
-const WALL_BAY_LAYOUT = [
-  { artworkIndex: 3, angle: 0.55, side: 'outer', labelLocation: 'Outer wall' }, // Ocean's Form
-  { artworkIndex: 0, angle: 1.18, side: 'inner', labelLocation: 'Inner wall' }, // The Loyal Watcher
-  { artworkIndex: 1, angle: 1.80, side: 'outer', labelLocation: 'Outer wall' }, // Mist in the Valley
-  { artworkIndex: 4, angle: 3.05, side: 'outer', labelLocation: 'Outer wall' }, // Coastal Stones
-  { artworkIndex: 2, angle: 3.68, side: 'inner', labelLocation: 'Inner wall' }, // River's Edge
-  { artworkIndex: 5, angle: 4.30, side: 'outer', labelLocation: 'Outer wall' }, // Canyon Echoes
-  { artworkIndex: 6, angle: 5.55, side: 'outer', labelLocation: 'Finale bay' }, // The Finale
-];
+// Build a dense 360° circular gallery ring:
+// All paintings (including the 6 former floor archive works) hang upright on the curved walls
+// alongside reserved studio frames (~25 outer bays + 13 inner bays = 38 upright wall frames).
+function buildCorridorLayout() {
+  const outerItems = [
+    wallArtworks[3], // Ocean's Form
+    extraGalleryFrames[0],
+    floorArtworks[0], // Stored Memory (upright gallery wall scale)
+    extraGalleryFrames[1],
+    wallArtworks[1], // Mist in the Valley
+    extraGalleryFrames[3],
+    floorArtworks[1], // Flight
+    extraGalleryFrames[4],
+    extraGalleryFrames[6],
+    wallArtworks[4], // Coastal Stones
+    extraGalleryFrames[7],
+    floorArtworks[2], // Bear
+    extraGalleryFrames[8],
+    extraGalleryFrames[10],
+    wallArtworks[5], // Canyon Echoes
+    extraGalleryFrames[11],
+    floorArtworks[3], // Void
+    extraGalleryFrames[12],
+    wallArtworks[6], // The Finale
+    extraGalleryFrames[14],
+    floorArtworks[4], // Clouds
+    extraGalleryFrames[15],
+    extraGalleryFrames[16],
+    extraGalleryFrames[17],
+    extraGalleryFrames[18],
+  ];
 
-// Interleave all 6 floor archive paintings cleanly along the curved floor
-const FLOOR_BAY_LAYOUT = [
-  { artworkIndex: 0, angle: 0.90, radialOffset: -3.2 }, // Stored Memory
-  { artworkIndex: 1, angle: 2.35, radialOffset: 3.2 }, // Flight
-  { artworkIndex: 2, angle: 3.38, radialOffset: -3.2 }, // Bear
-  { artworkIndex: 3, angle: 4.00, radialOffset: 3.2 }, // Void
-  { artworkIndex: 4, angle: 4.92, radialOffset: -3.2 }, // Clouds
-  { artworkIndex: 5, angle: 6.00, radialOffset: 3.2 }, // Bear II
-];
+  const innerItems = [
+    wallArtworks[0], // The Loyal Watcher
+    extraGalleryFrames[2],
+    extraGalleryFrames[5],
+    extraGalleryFrames[19],
+    wallArtworks[2], // River's Edge
+    extraGalleryFrames[9],
+    floorArtworks[5], // Bear II
+    extraGalleryFrames[13],
+    extraGalleryFrames[20],
+    extraGalleryFrames[21],
+    extraGalleryFrames[22],
+    extraGalleryFrames[23],
+    extraGalleryFrames[24],
+  ];
+
+  const wallPlacements = [];
+
+  outerItems.forEach((artwork, idx) => {
+    if (!artwork) return;
+    const angle = 0.28 + idx * (TWO_PI / outerItems.length);
+    wallPlacements.push({ artwork, angle, side: 'outer' });
+  });
+
+  innerItems.forEach((artwork, idx) => {
+    if (!artwork) return;
+    const angle = 0.42 + idx * (TWO_PI / innerItems.length);
+    wallPlacements.push({ artwork, angle, side: 'inner' });
+  });
+
+  return { wallPlacements };
+}
 
 const NOOP = () => {};
+
+function normalizeAngle(rad) {
+  return ((rad % TWO_PI) + TWO_PI) % TWO_PI;
+}
+
+function angularDistance(a, b) {
+  const diff = Math.abs(normalizeAngle(a) - normalizeAngle(b));
+  return Math.min(diff, TWO_PI - diff);
+}
 
 function smoothstep(value, edge0, edge1) {
   const t = Math.max(0, Math.min(1, (value - edge0) / (edge1 - edge0)));
@@ -74,10 +131,6 @@ function disposeMaterial(material) {
   material.dispose();
 }
 
-/**
- * Conforms segmented planar/box geometry smoothly onto the cylindrical wall radius
- * so artworks sit flush along curved walls without overhanging corners.
- */
 function curveGeometryToWall(geometry, radius, isInner, zShift = 0) {
   const pos = geometry.attributes.position;
   for (let i = 0; i < pos.count; i += 1) {
@@ -150,99 +203,58 @@ function createFloorPoolTexture() {
   return tex;
 }
 
-/* ── 3D Museum wall label (nameplate below paintings) ── */
-function createMuseumLabel(artwork, displayLocation) {
-  const labelGroup = new THREE.Group();
-  labelGroup.visible = false;
-
-  const labelWidth = Math.min(artwork.width * 0.85, 2.2);
-  const labelHeight = 0.45;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#f5f0e8';
-    ctx.fillRect(0, 0, 512, 128);
-
-    ctx.fillStyle = '#9B5B2D';
-    ctx.fillRect(0, 0, 512, 3);
-
-    ctx.fillStyle = '#1a1612';
-    ctx.font = '600 32px Georgia, serif';
-    ctx.fillText(artwork.title, 20, 42, 470);
-
-    ctx.fillStyle = '#6b6055';
-    ctx.font = '300 20px Arial, sans-serif';
-    const subtitle = [displayLocation, artwork.chapter].filter(Boolean).join('  ·  ');
-    ctx.fillText(subtitle, 20, 76, 470);
-
-    ctx.fillStyle = 'rgba(26, 22, 18, 0.08)';
-    ctx.fillRect(20, 100, 472, 1);
-  }
-
-  const labelTex = new THREE.CanvasTexture(canvas);
-  labelTex.colorSpace = THREE.SRGBColorSpace;
-
-  const plateMat = new THREE.MeshBasicMaterial({
-    map: labelTex,
-    toneMapped: false,
-  });
-  const plateGeo = new THREE.PlaneGeometry(labelWidth, labelHeight);
-  const plate = new THREE.Mesh(plateGeo, plateMat);
-  plate.position.set(0, -(artwork.height / 2) - 0.15 - labelHeight / 2, 0.16);
-  labelGroup.add(plate);
-
-  const bracketMat = new THREE.MeshBasicMaterial({ color: 0x9b5b2d, toneMapped: false });
-  const bracketGeo = new THREE.PlaneGeometry(0.02, labelHeight + 0.1);
-
-  const leftBracket = new THREE.Mesh(bracketGeo, bracketMat);
-  leftBracket.position.set(-labelWidth / 2 - 0.04, plate.position.y, 0.162);
-  labelGroup.add(leftBracket);
-
-  const rightBracket = new THREE.Mesh(bracketGeo, bracketMat);
-  rightBracket.position.set(labelWidth / 2 + 0.04, plate.position.y, 0.162);
-  labelGroup.add(rightBracket);
-
-  return labelGroup;
-}
-
-function createFallbackTexture(title) {
+/* ── Clean minimalist gallery study texture for extra frames & CORS fallback ── */
+function createStudioStudyTexture(artwork, seedIndex = 0) {
   const surface = document.createElement('canvas');
-  surface.width = 1024;
-  surface.height = 1024;
+  surface.width = 512;
+  surface.height = 512;
 
-  const context = surface.getContext('2d');
-  if (!context) {
+  const ctx = surface.getContext('2d');
+  if (!ctx) {
     return null;
   }
 
-  const gradient = context.createLinearGradient(0, 0, 1024, 1024);
-  gradient.addColorStop(0, '#2a2117');
-  gradient.addColorStop(1, '#0f0c09');
+  const palette = artwork.palette || ['#262320', '#a98761', '#efeae0'];
+  const [darkTone, midTone, lightTone] = palette;
 
-  context.fillStyle = gradient;
-  context.fillRect(0, 0, 1024, 1024);
-  context.strokeStyle = 'rgba(255, 234, 203, 0.22)';
-  context.lineWidth = 12;
-  context.strokeRect(72, 72, 880, 880);
-  context.fillStyle = '#f7e9d0';
-  context.font = '700 88px "Bodoni Moda", Georgia, serif';
-  context.fillText(title.toUpperCase(), 110, 210, 804);
-  context.fillStyle = 'rgba(247, 233, 208, 0.7)';
-  context.font = '500 34px "Instrument Sans", Arial, sans-serif';
-  context.fillText('Archive transfer / image unavailable', 112, 270, 680);
+  const bgGrad = ctx.createLinearGradient(0, 0, 512, 512);
+  bgGrad.addColorStop(0, lightTone);
+  bgGrad.addColorStop(1, '#e4ddd1');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, 512, 512);
 
-  for (let index = 0; index < 1200; index += 1) {
-    const alpha = Math.random() * 0.08;
-    const x = Math.random() * 1024;
-    const y = Math.random() * 1024;
-    const radius = Math.random() * 2 + 0.5;
-    context.fillStyle = `rgba(255, 248, 235, ${alpha})`;
-    context.beginPath();
-    context.arc(x, y, radius, 0, Math.PI * 2);
-    context.fill();
+  // Subtle geometric studio composition (different layout per frame seed)
+  const variant = seedIndex % 3;
+  if (variant === 0) {
+    ctx.fillStyle = darkTone;
+    ctx.fillRect(58, 64, 396, 240);
+    ctx.fillStyle = midTone;
+    ctx.beginPath();
+    ctx.arc(256, 324, 98, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (variant === 1) {
+    ctx.fillStyle = midTone;
+    ctx.fillRect(54, 54, 404, 404);
+    ctx.fillStyle = darkTone;
+    ctx.beginPath();
+    ctx.moveTo(54, 458);
+    ctx.quadraticCurveTo(256, 140, 458, 340);
+    ctx.lineTo(458, 458);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.fillStyle = darkTone;
+    ctx.fillRect(70, 70, 178, 372);
+    ctx.fillStyle = midTone;
+    ctx.fillRect(268, 120, 174, 322);
+  }
+
+  // Subtle linen grain
+  ctx.fillStyle = 'rgba(20, 18, 16, 0.035)';
+  for (let i = 0; i < 650; i += 1) {
+    const x = (i * 73) % 512;
+    const y = (i * 137) % 512;
+    ctx.fillRect(x, y, 2, 2);
   }
 
   const texture = new THREE.CanvasTexture(surface);
@@ -251,15 +263,15 @@ function createFallbackTexture(title) {
 }
 
 /**
- * Creates the continuous 360-degree rounded gallery corridor matching shutabug.com,
- * preserving all existing wall and floor paintings with scroll/drag/keyboard walk behavior.
+ * Creates the dense 360-degree rounded painting gallery corridor matching shutabug.com,
+ * with no preloader block and no hover/click wall nameplates below paintings.
  */
 export function createMuseumExperience({
   canvas,
   initialTheme = 'dark',
-  onLoadingProgress = NOOP,
-  onLoaded = NOOP,
-  onArtworkChange = NOOP,
+  onHoverChange = NOOP,
+  onOpenArtwork = NOOP,
+  onActiveCollectionChange = NOOP,
   onNavigationChange = NOOP,
   reducedMotion = false,
 }) {
@@ -295,6 +307,7 @@ export function createMuseumExperience({
   const focusGoalLook = new THREE.Vector3();
 
   const pointer = new THREE.Vector2(10, 10);
+  const clientPointer = { x: 0, y: 0 };
   const lookPointer = new THREE.Vector2(0, 0);
   const raycaster = new THREE.Raycaster();
   const paintings = [];
@@ -302,41 +315,20 @@ export function createMuseumExperience({
   const lampMaterials = [];
   const poolMaterials = [];
 
-  const loadingManager = new THREE.LoadingManager();
-  loadingManager.onProgress = (_url, loaded, total) => {
-    onLoadingProgress(total === 0 ? 0 : loaded / total);
-  };
-
-  let loadedFired = false;
+  // Start immediately with smooth fly-in (no preloader hold)
   const walk = {
-    phase: reducedMotion ? 'walk' : 'wait',
+    phase: reducedMotion ? 'walk' : 'flyin',
     flyElapsed: 0,
-    flyDuration: 4.5,
-    flyFrom: -5.0,
+    flyDuration: 4.2,
+    flyFrom: -4.2,
     flyTo: 0,
-    at: reducedMotion ? 0 : -5.0,
+    at: reducedMotion ? 0 : -4.2,
     target: 0,
     velocity: 0,
     hasInteracted: false,
   };
 
-  const triggerLoaded = () => {
-    if (isDestroyed || loadedFired) {
-      return;
-    }
-    loadedFired = true;
-    onLoadingProgress(1);
-    onLoaded();
-    if (!reducedMotion && walk.phase === 'wait') {
-      walk.phase = 'flyin';
-      walk.flyElapsed = 0;
-    }
-  };
-
-  loadingManager.onLoad = triggerLoaded;
-  const loadFallbackTimer = window.setTimeout(triggerLoaded, 6000);
-
-  const artworkLoader = new THREE.TextureLoader(loadingManager);
+  const artworkLoader = new THREE.TextureLoader();
   artworkLoader.setCrossOrigin('anonymous');
 
   /* ── Rounded Circular Corridor Architecture (no custom walls or ceiling) ── */
@@ -383,7 +375,7 @@ export function createMuseumExperience({
 
   scene.add(roomGroup);
 
-  /* ── Soft uniform fill light only for 3D painting frames/mats ── */
+  /* ── Soft uniform fill light only for thin frame bevel depth ── */
   const ambientLight = new THREE.AmbientLight(0xffffff, 1.5);
   scene.add(ambientLight);
   const hemiLight = new THREE.HemisphereLight(0xfffaf0, 0xd8d3c9, 0.9);
@@ -395,8 +387,8 @@ export function createMuseumExperience({
   const addWallLightWash = (artwork, angle, side, centerY) => {
     const isOuter = side === 'outer';
     const radius = isOuter ? OUTER_RADIUS - 0.04 : INNER_RADIUS + 0.04;
-    const haloWidth = Math.max(9.0, artwork.width * 1.85);
-    const haloHeight = Math.min(WALL_HEIGHT - 0.4, Math.max(9.5, artwork.height + 3.8));
+    const haloWidth = Math.max(8.2, artwork.width * 1.7);
+    const haloHeight = Math.min(WALL_HEIGHT - 0.4, Math.max(9.0, artwork.height + 3.4));
     const thetaLength = haloWidth / radius;
     const thetaStart = angle - thetaLength / 2;
 
@@ -404,7 +396,7 @@ export function createMuseumExperience({
       radius,
       radius,
       haloHeight,
-      24,
+      20,
       1,
       true,
       thetaStart,
@@ -452,7 +444,7 @@ export function createMuseumExperience({
       poolMaterials.push(poolMat);
 
       const poolMesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(Math.max(8.5, artwork.width * 1.55), 6.5),
+        new THREE.PlaneGeometry(Math.max(8.0, artwork.width * 1.45), 6.2),
         poolMat,
       );
       poolMesh.rotation.x = -Math.PI / 2;
@@ -462,59 +454,49 @@ export function createMuseumExperience({
     }
   };
 
-  const createPainting = (artwork, placement) => {
-    const { angle, side, radialOffset = 0, labelLocation } = placement;
-    const isFloor = side === 'floor';
+  const { wallPlacements } = buildCorridorLayout();
+
+  const createPainting = (artwork, placement, seedIndex) => {
+    const { angle, side } = placement;
     const isInner = side === 'inner';
-    const displayLocation = labelLocation || artwork.location;
+
+    // Scale compact 2x3 works harmoniously for upright gallery wall hanging
+    const wallWidth = artwork.width < 3 ? artwork.width * 1.8 : artwork.width;
+    const wallHeight = artwork.height < 3.5 ? artwork.height * 1.8 : artwork.height;
 
     const group = new THREE.Group();
+    const centerY = wallHeight > 6 ? 5.55 : 5.3;
 
-    if (isFloor) {
-      const floorRadius = CENTER_RADIUS + radialOffset;
+    if (isInner) {
       group.position.set(
-        floorRadius * Math.sin(angle),
-        0.09,
-        floorRadius * Math.cos(angle),
+        INNER_RADIUS * Math.sin(angle),
+        centerY,
+        INNER_RADIUS * Math.cos(angle),
       );
-      group.rotation.order = 'YXZ';
-      group.rotation.set(-Math.PI / 2, angle - Math.PI / 2, 0);
+      group.rotation.set(0, angle, 0);
     } else {
-      const centerY = artwork.height > 6 ? 5.55 : 5.3;
-
-      if (isInner) {
-        group.position.set(
-          INNER_RADIUS * Math.sin(angle),
-          centerY,
-          INNER_RADIUS * Math.cos(angle),
-        );
-        group.rotation.set(0, angle, 0);
-      } else {
-        group.position.set(
-          OUTER_RADIUS * Math.sin(angle),
-          centerY,
-          OUTER_RADIUS * Math.cos(angle),
-        );
-        group.rotation.set(0, angle + Math.PI, 0);
-      }
-
-      addWallLightWash(artwork, angle, side, centerY);
+      group.position.set(
+        OUTER_RADIUS * Math.sin(angle),
+        centerY,
+        OUTER_RADIUS * Math.cos(angle),
+      );
+      group.rotation.set(0, angle + Math.PI, 0);
     }
 
-    const frameBorder = 0.2;
+    addWallLightWash({ ...artwork, width: wallWidth, height: wallHeight }, angle, side, centerY);
+
+    const frameBorder = 0.16;
     const wallRadius = isInner ? INNER_RADIUS : OUTER_RADIUS;
 
     const frameGeo = new THREE.BoxGeometry(
-      artwork.width + frameBorder * 2,
-      artwork.height + frameBorder * 2,
-      0.14,
-      isFloor ? 1 : 16,
+      wallWidth + frameBorder * 2,
+      wallHeight + frameBorder * 2,
+      0.13,
+      16,
       1,
       1,
     );
-    if (!isFloor) {
-      curveGeometryToWall(frameGeo, wallRadius, isInner, 0.08);
-    }
+    curveGeometryToWall(frameGeo, wallRadius, isInner, 0.075);
 
     const frameMat = new THREE.MeshStandardMaterial({
       color: 0x171311,
@@ -526,15 +508,8 @@ export function createMuseumExperience({
     const frame = new THREE.Mesh(frameGeo, frameMat);
     group.add(frame);
 
-    const mountGeo = new THREE.PlaneGeometry(
-      artwork.width + 0.08,
-      artwork.height + 0.08,
-      isFloor ? 1 : 16,
-      1,
-    );
-    if (!isFloor) {
-      curveGeometryToWall(mountGeo, wallRadius, isInner, 0.153);
-    }
+    const mountGeo = new THREE.PlaneGeometry(wallWidth + 0.07, wallHeight + 0.07, 16, 1);
+    curveGeometryToWall(mountGeo, wallRadius, isInner, 0.143);
 
     const mountMat = new THREE.MeshStandardMaterial({
       color: 0xe7ddcd,
@@ -544,24 +519,14 @@ export function createMuseumExperience({
       opacity: isInner && !reducedMotion ? 0 : 1,
     });
     const mount = new THREE.Mesh(mountGeo, mountMat);
-    if (isFloor) {
-      mount.position.z = 0.072;
-    }
     mount.renderOrder = 1;
     group.add(mount);
 
-    const artGeo = new THREE.PlaneGeometry(
-      artwork.width,
-      artwork.height,
-      isFloor ? 1 : 16,
-      1,
-    );
-    if (!isFloor) {
-      curveGeometryToWall(artGeo, wallRadius, isInner, 0.16);
-    }
+    const artGeo = new THREE.PlaneGeometry(wallWidth, wallHeight, 16, 1);
+    curveGeometryToWall(artGeo, wallRadius, isInner, 0.15);
 
     const artMat = new THREE.MeshBasicMaterial({
-      color: 0x302821,
+      color: 0xffffff,
       toneMapped: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -570,16 +535,13 @@ export function createMuseumExperience({
       opacity: isInner && !reducedMotion ? 0 : 1,
     });
     const artMesh = new THREE.Mesh(artGeo, artMat);
-    if (isFloor) {
-      artMesh.position.z = 0.08;
-    }
     artMesh.renderOrder = 2;
     artMesh.userData = {
       ...artwork,
-      location: displayLocation,
+      width: wallWidth,
+      height: wallHeight,
       isArt: true,
       parentGroup: group,
-      isFloor,
       angle,
     };
     group.add(artMesh);
@@ -589,56 +551,45 @@ export function createMuseumExperience({
       innerFadeMaterials.push(frameMat, mountMat, artMat);
     }
 
-    if (!isFloor) {
-      const label = createMuseumLabel(artwork, displayLocation);
-      group.add(label);
-      group.userData.label = label;
-    }
+    if (artwork.url) {
+      artworkLoader.load(
+        artwork.url,
+        (texture) => {
+          if (isDestroyed) {
+            texture.dispose();
+            return;
+          }
 
-    artworkLoader.load(
-      artwork.url,
-      (texture) => {
-        if (isDestroyed) {
-          texture.dispose();
-          return;
-        }
-
-        texture.colorSpace = THREE.SRGBColorSpace;
-        texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
-        artMesh.material.map = texture;
-        artMesh.material.color.setHex(0xffffff);
-        artMesh.material.needsUpdate = true;
-      },
-      undefined,
-      () => {
-        if (isDestroyed) {
-          return;
-        }
-
-        const fallback = createFallbackTexture(artwork.title);
-        if (fallback) {
-          artMesh.material.map = fallback;
-          artMesh.material.color.setHex(0xffffff);
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+          artMesh.material.map = texture;
           artMesh.material.needsUpdate = true;
-        }
-      },
-    );
+        },
+        undefined,
+        () => {
+          if (isDestroyed) {
+            return;
+          }
+          const studyTex = createStudioStudyTexture(artwork, seedIndex);
+          if (studyTex) {
+            artMesh.material.map = studyTex;
+            artMesh.material.needsUpdate = true;
+          }
+        },
+      );
+    } else {
+      const studyTex = createStudioStudyTexture(artwork, seedIndex);
+      if (studyTex) {
+        artMesh.material.map = studyTex;
+        artMesh.material.needsUpdate = true;
+      }
+    }
 
     scene.add(group);
   };
 
-  WALL_BAY_LAYOUT.forEach((layout) => {
-    const artwork = wallArtworks[layout.artworkIndex];
-    if (artwork) {
-      createPainting(artwork, layout);
-    }
-  });
-
-  FLOOR_BAY_LAYOUT.forEach((layout) => {
-    const artwork = floorArtworks[layout.artworkIndex];
-    if (artwork) {
-      createPainting(artwork, { ...layout, side: 'floor', labelLocation: artwork.location });
-    }
+  wallPlacements.forEach((placement, idx) => {
+    createPainting(placement.artwork, placement, idx);
   });
 
   /* ── Interaction, Walk & Camera Control (shutabug.com behavior) ── */
@@ -657,61 +608,22 @@ export function createMuseumExperience({
     walk.hasInteracted = true;
   };
 
-  const showLabel = (group) => {
-    const label = group?.userData?.label;
-    if (!label || label.visible) {
-      return;
-    }
-    label.visible = true;
-    label.position.y = -0.1;
-    label.children.forEach((child) => {
-      if (child.material) {
-        child.material.transparent = true;
-        child.material.opacity = 0;
-      }
-    });
-    gsap.to(label.position, {
-      y: 0,
-      duration: 0.4,
-      ease: 'power2.out',
-    });
-    label.children.forEach((child) => {
-      if (child.material) {
-        gsap.to(child.material, { opacity: 1, duration: 0.35, delay: 0.05 });
-      }
-    });
-  };
-
-  const hideLabel = (group) => {
-    const label = group?.userData?.label;
-    if (!label || !label.visible) {
-      return;
-    }
-    gsap.to(label.position, {
-      y: -0.1,
-      duration: 0.25,
-      ease: 'power2.in',
-      onComplete: () => {
-        label.visible = false;
-      },
-    });
-    label.children.forEach((child) => {
-      if (child.material) {
-        gsap.to(child.material, { opacity: 0, duration: 0.2 });
-      }
-    });
-  };
-
-  const emitArtworkInfo = (artMesh) => {
+  const emitHoverState = (artMesh) => {
     if (!artMesh) {
-      onArtworkChange(null);
+      onHoverChange(null);
       return;
     }
-    onArtworkChange({
-      title: artMesh.userData.title,
-      desc: artMesh.userData.desc,
-      chapter: artMesh.userData.chapter,
-      location: artMesh.userData.location,
+    const isFocused = focusedArt === artMesh;
+    onHoverChange({
+      artwork: artMesh.userData,
+      focused: isFocused,
+      cursorLabel: isFocused
+        ? artMesh.userData.isPlaceholder
+          ? 'View studio frame'
+          : 'Open the print'
+        : 'Look closer',
+      x: clientPointer.x,
+      y: clientPointer.y,
     });
   };
 
@@ -731,26 +643,14 @@ export function createMuseumExperience({
         duration: 0.35,
         ease: 'power2.out',
       });
-      hideLabel(group);
     }
 
     hoveredPainting = null;
-    if (focusedArt) {
-      emitArtworkInfo(focusedArt);
-    } else {
-      onArtworkChange(null);
-    }
+    onHoverChange(null);
     document.body.style.cursor = isDragging ? 'grabbing' : 'grab';
   };
 
   const focusOnPainting = (artMesh) => {
-    if (focusedArt && focusedArt !== artMesh) {
-      const prevGroup = focusedArt.userData.parentGroup;
-      if (prevGroup !== hoveredPainting?.userData?.parentGroup) {
-        hideLabel(prevGroup);
-      }
-    }
-
     focusedArt = artMesh;
     const group = artMesh.userData.parentGroup;
     gsap.to(group.scale, {
@@ -760,15 +660,13 @@ export function createMuseumExperience({
       duration: 0.35,
       ease: 'power2.out',
     });
-    showLabel(group);
-    emitArtworkInfo(artMesh);
 
     const artWidth = artMesh.userData.width || 2;
     const artHeight = artMesh.userData.height || 1.5;
     const fovRad = (camera.fov * Math.PI) / 180;
     const totalW = artWidth + 0.8;
-    const totalH = artHeight + (artMesh.userData.isFloor ? 0.6 : 1.5);
-    const distH = totalH / 0.72 / (2 * Math.tan(fovRad / 2));
+    const totalH = artHeight + 0.8;
+    const distH = totalH / 0.7 / (2 * Math.tan(fovRad / 2));
     const distW = totalW / 0.76 / (2 * Math.tan(fovRad / 2) * camera.aspect);
     const maxCorridorSpan = OUTER_RADIUS - INNER_RADIUS - 2.0;
     const dist = Math.min(maxCorridorSpan, Math.max(distH, distW));
@@ -776,39 +674,25 @@ export function createMuseumExperience({
     const worldPos = new THREE.Vector3();
     group.getWorldPosition(worldPos);
 
-    if (artMesh.userData.isFloor) {
-      const a = artMesh.userData.angle;
-      const tangentX = Math.cos(a);
-      const tangentZ = -Math.sin(a);
-      focusGoalLook.copy(worldPos);
-      focusGoalPos.set(
-        worldPos.x - tangentX * (dist * 0.42),
-        worldPos.y + dist * 0.92,
-        worldPos.z - tangentZ * (dist * 0.42),
-      );
-    } else {
-      const worldQuat = new THREE.Quaternion();
-      group.getWorldQuaternion(worldQuat);
-      const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(worldQuat).normalize();
-      focusGoalLook.set(worldPos.x, worldPos.y - 0.35, worldPos.z);
-      focusGoalPos.copy(worldPos).addScaledVector(normal, dist);
-      focusGoalPos.y = Math.max(EYE_HEIGHT * 0.85, worldPos.y - 0.15);
-    }
+    const worldQuat = new THREE.Quaternion();
+    group.getWorldQuaternion(worldQuat);
+    const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(worldQuat).normalize();
+    focusGoalLook.set(worldPos.x, worldPos.y, worldPos.z);
+    focusGoalPos.copy(worldPos).addScaledVector(normal, dist);
+    focusGoalPos.y = Math.max(EYE_HEIGHT * 0.85, worldPos.y);
+
+    emitHoverState(artMesh);
   };
 
   const closeFocus = () => {
     if (!focusedArt) {
       return;
     }
-    const prevArt = focusedArt;
     focusedArt = null;
-    if (hoveredPainting !== prevArt) {
-      hideLabel(prevArt.userData.parentGroup);
-    }
     if (hoveredPainting) {
-      emitArtworkInfo(hoveredPainting);
+      emitHoverState(hoveredPainting);
     } else {
-      onArtworkChange(null);
+      onHoverChange(null);
     }
   };
 
@@ -830,6 +714,9 @@ export function createMuseumExperience({
   };
 
   const handlePointerMove = (event) => {
+    clientPointer.x = event.clientX;
+    clientPointer.y = event.clientY;
+
     const normX = (event.clientX / window.innerWidth) * 2 - 1;
     const normY = -(event.clientY / window.innerHeight) * 2 + 1;
 
@@ -858,6 +745,9 @@ export function createMuseumExperience({
     }
 
     pointer.set(normX, normY);
+    if (hoveredPainting) {
+      emitHoverState(hoveredPainting);
+    }
   };
 
   const handlePointerUp = () => {
@@ -930,11 +820,13 @@ export function createMuseumExperience({
       return;
     }
 
+    // 2nd click on focused painting navigates directly to its shop product page
     if (focusedArt === hoveredPainting) {
-      closeFocus();
+      onOpenArtwork(hoveredPainting.userData);
       return;
     }
 
+    // 1st click zooms smoothly in front of the painting
     focusOnPainting(hoveredPainting);
   };
 
@@ -947,7 +839,7 @@ export function createMuseumExperience({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   };
 
-  // Set initial camera coordinates at center of rotunda (or centerline if reducedMotion)
+  // Set initial camera coordinates for smooth rotunda fly-in
   const initialR = reducedMotion ? CENTER_RADIUS : CENTER_RADIUS / Math.sqrt(10);
   const initialAngle = reducedMotion ? 0 : -Math.atan(3);
   camera.position.set(
@@ -969,9 +861,27 @@ export function createMuseumExperience({
   let lastProgressEmit = -1;
   let lastMovingEmit = false;
   let lastInteractedEmit = false;
+  let lastCollectionSlug = '';
   let innerMaterialsSolid = reducedMotion;
 
   document.body.style.cursor = 'grab';
+
+  const findActiveCollection = (angle) => {
+    const targetAngle = normalizeAngle(angle + 0.25);
+    let nearest = wallPlacements[0];
+    let bestDist = Infinity;
+
+    for (let i = 0; i < wallPlacements.length; i += 1) {
+      const dist = angularDistance(wallPlacements[i].angle, targetAngle);
+      if (dist < bestDist) {
+        bestDist = dist;
+        nearest = wallPlacements[i];
+      }
+    }
+
+    const slug = nearest?.artwork?.collectionSlug || galleryCollections[0].slug;
+    return galleryCollections.find((c) => c.slug === slug) || galleryCollections[0];
+  };
 
   const animate = () => {
     if (isDestroyed) {
@@ -992,21 +902,6 @@ export function createMuseumExperience({
       const focusDamp = Math.min(1, dt * (reducedMotion ? 20 : 3.6));
       camera.position.lerp(focusGoalPos, focusDamp);
       smoothedLook.lerp(focusGoalLook, focusDamp);
-      camera.lookAt(smoothedLook);
-    } else if (walk.phase === 'wait') {
-      walk.at = walk.flyFrom;
-      goalPos.set(
-        (CENTER_RADIUS / Math.sqrt(10)) * Math.sin(walk.flyTo - Math.atan(3)),
-        EYE_HEIGHT,
-        (CENTER_RADIUS / Math.sqrt(10)) * Math.cos(walk.flyTo - Math.atan(3)),
-      );
-      goalLook.set(
-        CENTER_RADIUS * Math.sin(walk.at + 0.32),
-        LOOK_HEIGHT,
-        CENTER_RADIUS * Math.cos(walk.at + 0.32),
-      );
-      camera.position.copy(goalPos);
-      smoothedLook.copy(goalLook);
       camera.lookAt(smoothedLook);
     } else if (walk.phase === 'flyin') {
       walk.flyElapsed += dt;
@@ -1087,28 +982,32 @@ export function createMuseumExperience({
       }
     }
 
-    // ── Emit Normalized Loop Progress to HUD ──
-    if (walk.phase === 'walk') {
-      const normalizedProgress = (((walk.at % TWO_PI) + TWO_PI) % TWO_PI) / TWO_PI;
-      const isMoving = Math.abs(walk.target - walk.at) > 0.015;
-      if (
-        Math.abs(normalizedProgress - lastProgressEmit) > 0.005 ||
-        isMoving !== lastMovingEmit ||
-        walk.hasInteracted !== lastInteractedEmit
-      ) {
-        lastProgressEmit = normalizedProgress;
-        lastMovingEmit = isMoving;
-        lastInteractedEmit = walk.hasInteracted;
-        onNavigationChange({
-          progress: normalizedProgress,
-          velocity: walk.velocity,
-          isMoving,
-          hasInteracted: walk.hasInteracted,
-        });
-      }
+    // ── Emit Normalized Loop Progress & Active Collection ──
+    const normalizedProgress = normalizeAngle(walk.at) / TWO_PI;
+    const isMoving = Math.abs(walk.target - walk.at) > 0.015;
+    if (
+      Math.abs(normalizedProgress - lastProgressEmit) > 0.005 ||
+      isMoving !== lastMovingEmit ||
+      walk.hasInteracted !== lastInteractedEmit
+    ) {
+      lastProgressEmit = normalizedProgress;
+      lastMovingEmit = isMoving;
+      lastInteractedEmit = walk.hasInteracted;
+      onNavigationChange({
+        progress: normalizedProgress,
+        velocity: walk.velocity,
+        isMoving,
+        hasInteracted: walk.hasInteracted,
+      });
     }
 
-    // ── Painting Hover Raycast ──
+    const activeCollection = findActiveCollection(walk.at);
+    if (activeCollection && activeCollection.slug !== lastCollectionSlug) {
+      lastCollectionSlug = activeCollection.slug;
+      onActiveCollectionChange(activeCollection);
+    }
+
+    // ── Painting Hover Raycast (no wall labels created/shown) ──
     if (!isDragging) {
       raycaster.setFromCamera(pointer, camera);
       const intersections = raycaster.intersectObjects(paintings);
@@ -1133,10 +1032,7 @@ export function createMuseumExperience({
             });
           }
 
-          showLabel(parentGroup);
-          if (!focusedArt) {
-            emitArtworkInfo(hoveredPainting);
-          }
+          emitHoverState(hoveredPainting);
         }
       } else {
         clearHover();
@@ -1185,7 +1081,6 @@ export function createMuseumExperience({
     },
     destroy() {
       isDestroyed = true;
-      window.clearTimeout(loadFallbackTimer);
 
       window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointermove', handlePointerMove);

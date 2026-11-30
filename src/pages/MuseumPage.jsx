@@ -1,53 +1,55 @@
 import {
   startTransition,
-  useDeferredValue,
   useEffect,
   useRef,
   useState,
 } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  galleryCollections,
+  getArtworksByCollection,
+} from '../data/museumData';
+import { useGallery } from '../context/GalleryContext';
 import { TransitionLink } from '../components/PageTransition';
-import { gsap, useGSAP } from '../lib/gsap';
 import Header from '../components/Header';
-
-const INITIAL_NAV_STATE = {
-  progress: 0,
-  velocity: 0,
-  isMoving: false,
-  hasInteracted: false,
-};
+import Footer from '../components/Footer';
+import ArtworkImage from '../components/ArtworkImage';
 
 export default function MuseumPage() {
-  const appRef = useRef(null);
   const canvasRef = useRef(null);
-  const headerRef = useRef(null);
   const experienceRef = useRef(null);
-
-  const [loadingProgress, setLoadingProgress] = useState(0);
-  const [isLoaded, setIsLoaded] = useState(false);
-  const [activeArtwork, setActiveArtwork] = useState(null);
-  const [navState, setNavState] = useState(INITIAL_NAV_STATE);
-  const [theme, setTheme] = useState('dark');
+  const navigate = useNavigate();
+  const { theme } = useGallery();
   const themeRef = useRef(theme);
   themeRef.current = theme;
-  const deferredArtwork = useDeferredValue(activeArtwork);
+
+  const [viewMode, setViewMode] = useState('gallery'); // 'gallery' | 'list'
+  const [hoverInfo, setHoverInfo] = useState(null);
+  const [activeCollection, setActiveCollection] = useState(galleryCollections[0]);
+  const [hasInteracted, setHasInteracted] = useState(false);
 
   const callbacksRef = useRef({
-    onLoadingProgress: (value) => setLoadingProgress(value),
-    onLoaded: () => setIsLoaded(true),
-    onArtworkChange: (artwork) => {
+    onHoverChange: (info) => {
+      setHoverInfo(info);
+    },
+    onOpenArtwork: (artwork) => {
+      if (!artwork) return;
+      navigate(`/shop/prints/${artwork.collectionSlug}/${artwork.slug}`);
+    },
+    onActiveCollectionChange: (col) => {
       startTransition(() => {
-        setActiveArtwork(artwork);
+        setActiveCollection(col);
       });
     },
-    onNavigationChange: (nextNav) => {
-      startTransition(() => {
-        setNavState(nextNav);
-      });
+    onNavigationChange: (nav) => {
+      if (nav.hasInteracted) {
+        setHasInteracted(true);
+      }
     },
   });
 
   useEffect(() => {
-    if (!canvasRef.current) {
+    if (viewMode !== 'gallery' || !canvasRef.current) {
       return undefined;
     }
 
@@ -62,10 +64,10 @@ export default function MuseumPage() {
       const instance = createMuseumExperience({
         canvas: canvasRef.current,
         initialTheme: themeRef.current,
-        onLoadingProgress: (value) => callbacksRef.current.onLoadingProgress(value),
-        onLoaded: () => callbacksRef.current.onLoaded(),
-        onArtworkChange: (artwork) => callbacksRef.current.onArtworkChange(artwork),
-        onNavigationChange: (nextNav) => callbacksRef.current.onNavigationChange(nextNav),
+        onHoverChange: (info) => callbacksRef.current.onHoverChange(info),
+        onOpenArtwork: (art) => callbacksRef.current.onOpenArtwork(art),
+        onActiveCollectionChange: (col) => callbacksRef.current.onActiveCollectionChange(col),
+        onNavigationChange: (nav) => callbacksRef.current.onNavigationChange(nav),
         reducedMotion,
       });
 
@@ -77,223 +79,161 @@ export default function MuseumPage() {
       isMounted = false;
       experienceRef.current?.destroy?.();
       experienceRef.current = null;
+      setHoverInfo(null);
     };
-  }, []);
+  }, [viewMode]);
 
   useEffect(() => {
     experienceRef.current?.setTheme?.(theme);
   }, [theme]);
 
-  /* ── Entrance choreography ── */
-  useGSAP(
-    () => {
-      if (!isLoaded) return;
-
-      const tl = gsap.timeline({ defaults: { ease: 'museum-reveal', duration: 1.1 } });
-
-      tl.to('.loader-shell', {
-        autoAlpha: 0,
-        duration: 0.85,
-        ease: 'museum-reveal',
-        onComplete: () => {
-          const loader = document.querySelector('.loader-shell');
-          if (loader) loader.style.pointerEvents = 'none';
-        },
-      })
-        .from('.site-header', { y: -40, autoAlpha: 0, duration: 1.1, ease: 'museum-reveal', clearProps: 'transform' }, 0.05)
-        .from('.site-header .header-nav-link', { y: -20, autoAlpha: 0, duration: 0.9, ease: 'museum-reveal', stagger: 0.08 }, 0.15)
-        .from('.progress-rail', { x: 32, autoAlpha: 0 }, 0.1)
-        .from('.artwork-panel', { y: 32, autoAlpha: 0 }, 0.15)
-        .from('.scroll-cue', { y: 24, autoAlpha: 0 }, 0.3)
-        .from('.home-gallery-cta', { y: 20, autoAlpha: 0 }, 0.4);
-    },
-    { scope: appRef, dependencies: [isLoaded], revertOnUpdate: false },
-  );
-
-  /* ── Fade out scroll cue once user starts walking ── */
-  useGSAP(
-    () => {
-      if (!navState.hasInteracted) return;
-      gsap.to('.scroll-cue', {
-        autoAlpha: 0,
-        duration: 0.6,
-        ease: 'power2.out',
-      });
-    },
-    { scope: appRef, dependencies: [navState.hasInteracted] },
-  );
-
-  /* ── Header: visible at rest, hides once walking, reveals on top hover ── */
-  useEffect(() => {
-    const header = headerRef.current;
-    if (!header) return undefined;
-
-    let hovered = false;
-
-    const syncVisibility = () => {
-      if (navState.hasInteracted && !hovered) {
-        header.classList.add('header--hidden');
-      } else {
-        header.classList.remove('header--hidden');
-      }
-    };
-
-    syncVisibility();
-
-    const zone = document.querySelector('.header-hover-zone');
-    const enter = () => {
-      hovered = true;
-      syncVisibility();
-    };
-    const leave = () => {
-      hovered = false;
-      syncVisibility();
-    };
-
-    header.addEventListener('mouseenter', enter);
-    header.addEventListener('mouseleave', leave);
-    if (zone) {
-      zone.addEventListener('mouseenter', enter);
-      zone.addEventListener('mouseleave', leave);
-    }
-
-    return () => {
-      header.removeEventListener('mouseenter', enter);
-      header.removeEventListener('mouseleave', leave);
-      if (zone) {
-        zone.removeEventListener('mouseenter', enter);
-        zone.removeEventListener('mouseleave', leave);
-      }
-    };
-  }, [navState.hasInteracted]);
-
-  const toggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  };
-
   return (
-    <div
-      className="app-shell app-shell--home app-shell--corridor"
-      data-museum-theme={theme}
-      ref={appRef}
-    >
-      {/* Atmosphere layers matching shutabug.com grain + soft edge veils */}
-      <div className="grain-layer grain-layer--corridor" aria-hidden="true" />
-      <div className="frame-overlay frame-overlay--corridor" aria-hidden="true" />
+    <div className={`sg-page ${viewMode === 'gallery' ? 'sg-page--3d' : 'sg-page--list'}`}>
+      <Header />
 
-      {/* Hover zone for header reveal */}
-      <div className="header-hover-zone" aria-hidden="true" />
-
-      {/* 3D canvas */}
-      <canvas className="museum-canvas museum-canvas--interactive" ref={canvasRef} aria-hidden="true" />
-
-      {/* Header */}
-      <Header ref={headerRef} />
-
-      {/* Progress rail + walk step / theme controls */}
-      <aside
-        className="progress-rail"
-        data-ui-lock
-        onPointerDown={(event) => event.stopPropagation()}
-      >
-        <div className="progress-rail-header">
-          <span className="eyebrow">Journey</span>
-          <div className="corridor-controls">
-            <button
-              type="button"
-              className="corridor-ctrl-btn"
-              aria-label="Walk backward"
-              title="Walk backward"
-              onClick={(event) => {
-                event.stopPropagation();
-                experienceRef.current?.stepAngle?.(-0.45);
-              }}
-            >
-              ←
-            </button>
-            <button
-              type="button"
-              className="corridor-ctrl-btn"
-              aria-label="Walk forward"
-              title="Walk forward"
-              onClick={(event) => {
-                event.stopPropagation();
-                experienceRef.current?.stepAngle?.(0.45);
-              }}
-            >
-              →
-            </button>
-            <button
-              type="button"
-              className="corridor-ctrl-btn corridor-theme-btn"
-              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} gallery mode`}
-              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} gallery mode`}
-              onClick={(event) => {
-                event.stopPropagation();
-                toggleTheme();
-              }}
-            >
-              {theme === 'dark' ? '☀' : '☾'}
-            </button>
-          </div>
-        </div>
-        <div className="progress-track">
-          <span style={{ transform: `scaleX(${navState.progress || 0})` }} />
-        </div>
-        <div className="progress-meta">
-          <strong>{String(Math.round((navState.progress || 0) * 100)).padStart(2, '0')}%</strong>
-          <span>{navState.isMoving ? 'In motion' : 'At rest'}</span>
-        </div>
-      </aside>
-
-      {/* Artwork info panel */}
-      <aside
-        className={`artwork-panel ${deferredArtwork ? 'is-active' : ''}`}
-        data-ui-lock
-      >
-        <span className="eyebrow">
-          {deferredArtwork ? 'Now observing' : 'Welcome'}
-        </span>
-        <h2>{deferredArtwork?.title ?? 'Walk through the gallery'}</h2>
-        <p>
-          {deferredArtwork?.desc ??
-            'Scroll or drag to walk round. Click a painting to look closer.'}
-        </p>
-        {deferredArtwork && (
-          <div className="artwork-meta">
-            <span>{deferredArtwork.location}</span>
-            <span>{deferredArtwork.chapter}</span>
-          </div>
-        )}
-      </aside>
-
-      {/* Scroll cue */}
-      <div className="scroll-cue" data-ui-lock>
-        <span>Scroll or drag to walk round</span>
-        <div className="scroll-cue-line" />
-      </div>
-
-      {/* Gallery CTA floating */}
-      <TransitionLink to="/" className="home-gallery-cta" data-ui-lock>
-        <span className="home-gallery-cta-label">Return to Entrance</span>
-        <span className="home-gallery-cta-arrow">→</span>
-      </TransitionLink>
-
-      {/* Loader */}
-      <div className="loader-shell" data-ui-lock>
-        <div className="loader-card">
-          <span className="eyebrow">Preparing gallery</span>
-          <h2>Sagar Art Museum</h2>
-          <p>Loading artworks, circular corridor, and atmosphere…</p>
-          <div className="loader-track">
-            <span style={{ transform: `scaleX(${loadingProgress || 0.02})` }} />
-          </div>
-          <div className="loader-meta">
-            <strong>{Math.round(loadingProgress * 100)}%</strong>
-            <span>Three.js assets</span>
-          </div>
+      {/* Top-right [ GALLERY | LIST ] segmented pill toggle */}
+      <div className="sg-mode-toggle-bar" data-ui-lock>
+        <div className="sg-segmented" role="group" aria-label="View mode">
+          <button
+            type="button"
+            className={viewMode === 'gallery' ? 'is-active' : ''}
+            onClick={() => setViewMode('gallery')}
+          >
+            GALLERY
+          </button>
+          <button
+            type="button"
+            className={viewMode === 'list' ? 'is-active' : ''}
+            onClick={() => setViewMode('list')}
+          >
+            LIST
+          </button>
         </div>
       </div>
+
+      {viewMode === 'gallery' ? (
+        <div className="sg-scene" data-museum-theme={theme}>
+          <div className="sg-scene-grain" aria-hidden="true" />
+          <div className="sg-scene-veil" aria-hidden="true" />
+
+          <canvas
+            className="sg-scene-canvas"
+            ref={canvasRef}
+            aria-label="3D Painting Gallery Corridor"
+          />
+
+          {/* Floating cursor tooltip ("Look closer" -> "Open the print") */}
+          {hoverInfo && hoverInfo.x > 0 && hoverInfo.y > 0 && (
+            <div
+              className="sg-cursor-pill"
+              style={{
+                transform: `translate3d(${hoverInfo.x + 16}px, ${hoverInfo.y - 12}px, 0)`,
+              }}
+              aria-hidden="true"
+            >
+              {hoverInfo.cursorLabel}
+            </div>
+          )}
+
+          {/* Bottom-center active collection banner */}
+          <div className="sg-corridor-caption" data-ui-lock>
+            <span className="sg-mono-dim">YOU ARE WALKING PAST</span>
+            <h1 className="sg-corridor-collection">{activeCollection.title}</h1>
+            <TransitionLink
+              to={`/shop/prints/${activeCollection.slug}`}
+              className="sg-corridor-enter"
+            >
+              ENTER THE COLLECTION →
+            </TransitionLink>
+          </div>
+
+          {/* Bottom-right circular step buttons & hints */}
+          <div
+            className="sg-corridor-nav"
+            data-ui-lock
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="sg-circle-btns">
+              <button
+                type="button"
+                className="sg-circle-btn"
+                aria-label="Walk backward"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  experienceRef.current?.stepAngle?.(-0.28);
+                }}
+              >
+                ←
+              </button>
+              <button
+                type="button"
+                className="sg-circle-btn"
+                aria-label="Walk forward"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  experienceRef.current?.stepAngle?.(0.28);
+                }}
+              >
+                →
+              </button>
+            </div>
+            <div className={`sg-corridor-hints ${hasInteracted ? 'is-dimmed' : ''}`}>
+              <span>SCROLL OR DRAG TO WALK ROUND</span>
+              <span>CLICK A PAINTING TO LOOK CLOSER</span>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <main className="sg-editorial-main">
+          <div className="sg-list-container">
+            <div className="sg-list-hero-head">
+              <h1 className="sg-display-title">SAGAR GALLERY</h1>
+              <p className="sg-list-subtitle">
+                Original paintings and limited archival print editions.
+              </p>
+            </div>
+
+            {galleryCollections.map((collection) => {
+              const items = getArtworksByCollection(collection.slug);
+              return (
+                <section key={collection.slug} className="sg-archive-section">
+                  <header className="sg-archive-section-head">
+                    <div>
+                      <span className="sg-mono-dim">{items.length} PRINTS</span>
+                      <h2 className="sg-archive-col-title">{collection.title}</h2>
+                    </div>
+                    <TransitionLink
+                      to={`/shop/prints/${collection.slug}`}
+                      className="sg-archive-all-link"
+                    >
+                      ALL {items.length} →
+                    </TransitionLink>
+                  </header>
+
+                  <ul className="sg-rows">
+                    {items.map((art) => (
+                      <li key={art.slug}>
+                        <TransitionLink
+                          to={`/shop/prints/${art.collectionSlug}/${art.slug}`}
+                          className="sg-row"
+                        >
+                          <ArtworkImage artwork={art} className="sg-row-thumb" />
+                          <div className="sg-row-body">
+                            <span className="sg-row-title">{art.title}</span>
+                            <span className="sg-mono-dim">{art.collectionTitle}</span>
+                          </div>
+                          <span className="sg-row-arrow" aria-hidden="true">→</span>
+                        </TransitionLink>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              );
+            })}
+          </div>
+          <Footer />
+        </main>
+      )}
     </div>
   );
 }

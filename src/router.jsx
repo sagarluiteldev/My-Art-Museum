@@ -1,37 +1,33 @@
-import { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { GalleryProvider } from './context/GalleryContext';
 import PageTransition from './components/PageTransition';
-import HomePage from './pages/HomePage';
+import ShopDrawers from './components/ShopDrawers';
 import GalleryPage from './pages/GalleryPage';
-
-const MuseumPage = lazy(() => import('./pages/MuseumPage'));
+import MuseumPage from './pages/MuseumPage';
+import ProductDetailPage from './pages/ProductDetailPage';
+import ShopPrintsPage from './pages/ShopPrintsPage';
 
 export default function Router() {
   return (
-    <BrowserRouter>
-      <PageTransition>
-        <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route
-            path="/museum"
-            element={
-              <Suspense
-                fallback={
-                  <div className="loader-shell" data-ui-lock>
-                    <div className="loader-card">
-                      <span className="eyebrow">Syncing spatial shell</span>
-                      <h2>Loading exhibition...</h2>
-                    </div>
-                  </div>
-                }
-              >
-                <MuseumPage />
-              </Suspense>
-            }
-          />
-          <Route path="/gallery" element={<GalleryPage />} />
-        </Routes>
-      </PageTransition>
-    </BrowserRouter>
+    <GalleryProvider>
+      <BrowserRouter>
+        <PageTransition>
+          <Routes>
+            <Route path="/" element={<MuseumPage />} />
+            <Route path="/shop" element={<Navigate to="/shop/prints" replace />} />
+            <Route path="/shop/prints" element={<ShopPrintsPage />} />
+            <Route path="/shop/prints/:collectionSlug" element={<ShopPrintsPage />} />
+            <Route
+              path="/shop/prints/:collectionSlug/:productSlug"
+              element={<ProductDetailPage />}
+            />
+            <Route path="/gallery" element={<GalleryPage />} />
+            <Route path="/museum" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+          <ShopDrawers />
+        </PageTransition>
+      </BrowserRouter>
+    </GalleryProvider>
   );
 }
