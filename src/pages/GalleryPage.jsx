@@ -19,13 +19,14 @@ export default function GalleryPage() {
     () => {
       gsap.utils.toArray('[data-reveal]').forEach((node) => {
         gsap.from(node, {
-          y: 36,
-          autoAlpha: 0,
-          duration: 0.9,
+          y: 22,
+          duration: 0.75,
           ease: 'museum-reveal',
+          clearProps: 'transform',
           scrollTrigger: {
             trigger: node,
-            start: 'top 88%',
+            start: 'top 95%',
+            once: true,
           },
         });
       });

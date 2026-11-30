@@ -135,16 +135,43 @@ export default function MuseumPage() {
             </div>
           )}
 
-          {/* Bottom-center active collection banner */}
+          {/* Bottom-center active collection OR focused painting banner */}
           <div className="sg-corridor-caption" data-ui-lock>
-            <span className="sg-mono-dim">YOU ARE WALKING PAST</span>
-            <h1 className="sg-corridor-collection">{activeCollection.title}</h1>
-            <TransitionLink
-              to={`/shop/prints/${activeCollection.slug}`}
-              className="sg-corridor-enter"
-            >
-              ENTER THE COLLECTION →
-            </TransitionLink>
+            {hoverInfo?.focused && hoverInfo?.artwork ? (
+              <>
+                <span className="sg-mono-dim">NOW VIEWING</span>
+                <h1 className="sg-corridor-collection">{hoverInfo.artwork.title}</h1>
+                <div className="sg-corridor-focus-actions">
+                  <TransitionLink
+                    to={`/shop/prints/${hoverInfo.artwork.collectionSlug}/${hoverInfo.artwork.slug}`}
+                    className="sg-corridor-enter"
+                  >
+                    OPEN THE PRINT →
+                  </TransitionLink>
+                  <button
+                    type="button"
+                    className="sg-corridor-back"
+                    onClick={() => experienceRef.current?.closeFocus?.()}
+                  >
+                    BACK TO CORRIDOR
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="sg-mono-dim">YOU ARE WALKING PAST</span>
+                <h1 className="sg-corridor-collection">{activeCollection.title}</h1>
+                <TransitionLink
+                  to={`/shop/prints/${activeCollection.slug}`}
+                  className="sg-corridor-enter"
+                >
+                  ENTER THE COLLECTION →
+                </TransitionLink>
+                <span className="sg-mobile-touch-hint">
+                  SWIPE UP/DOWN OR SIDEWAYS · TAP A PAINTING
+                </span>
+              </>
+            )}
           </div>
 
           {/* Bottom-right circular step buttons & hints */}

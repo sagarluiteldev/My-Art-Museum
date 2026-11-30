@@ -40,6 +40,15 @@ export default function Header() {
   }, [location.pathname]);
 
   useEffect(() => {
+    if (!mobileMenuOpen) return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [mobileMenuOpen]);
+
+  useEffect(() => {
     const onDocClick = (event) => {
       if (helpRef.current && !helpRef.current.contains(event.target)) {
         setHelpOpen(false);
@@ -275,17 +284,30 @@ export default function Header() {
           </div>
 
           <nav className="sg-mobile-links" aria-label="Mobile Primary">
-            <TransitionLink to="/" onClick={() => setMobileMenuOpen(false)}>
+            <TransitionLink
+              to="/"
+              aria-current={isIndex ? 'page' : undefined}
+              onClick={() => setMobileMenuOpen(false)}
+            >
               Index
             </TransitionLink>
-            <TransitionLink to="/shop/prints" onClick={() => setMobileMenuOpen(false)}>
+            <TransitionLink
+              to="/shop/prints"
+              aria-current={isShop ? 'page' : undefined}
+              onClick={() => setMobileMenuOpen(false)}
+            >
               Shop
             </TransitionLink>
-            <TransitionLink to="/gallery" onClick={() => setMobileMenuOpen(false)}>
+            <TransitionLink
+              to="/gallery"
+              aria-current={isInfo ? 'page' : undefined}
+              onClick={() => setMobileMenuOpen(false)}
+            >
               Info
             </TransitionLink>
             <button
               type="button"
+              aria-expanded={Boolean(activeHelpTopic)}
               onClick={() => setActiveHelpTopic((prev) => (prev ? null : HELP_ROWS[0].label))}
             >
               Help
@@ -293,9 +315,17 @@ export default function Header() {
           </nav>
 
           {activeHelpTopic && (
-            <p className="sg-mobile-help-note">
-              Studio inquiries &amp; orders: hello@sagargallery.com
-            </p>
+            <div className="sg-mobile-help-list">
+              <a href="mailto:hello@sagargallery.com" className="sg-help-email">
+                HELLO@SAGARGALLERY.COM
+              </a>
+              {HELP_ROWS.map((row) => (
+                <div key={row.label} className="sg-mobile-help-item">
+                  <strong>{row.label}</strong>
+                  <p>{row.detail}</p>
+                </div>
+              ))}
+            </div>
           )}
 
           <div className="sg-mobile-divider" />

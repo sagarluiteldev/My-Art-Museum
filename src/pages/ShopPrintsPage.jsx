@@ -57,7 +57,18 @@ export default function ShopPrintsPage() {
   const velocityRef = useRef(0);
   const [renderState, setRenderState] = useState({ offset: 0, velocity: 0, tick: 0 });
   const stageRef = useRef(null);
-  const dragRef = useRef({ active: false, startX: 0, lastX: 0, distance: 0 });
+  const dragRef = useRef({
+    active: false,
+    pointerId: null,
+    isTouch: false,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    distance: 0,
+    lastTime: 0,
+    swipeVel: 0,
+  });
 
   useEffect(() => {
     targetIndexRef.current = 0;
@@ -120,27 +131,77 @@ export default function ShopPrintsPage() {
 
   const handlePointerDown = (event) => {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
+    if (event.target instanceof Element && event.target.closest('[data-ui-lock]')) return;
+
     dragRef.current = {
       active: true,
+      pointerId: event.pointerId,
+      isTouch: event.pointerType !== 'mouse',
       startX: event.clientX,
+      startY: event.clientY,
       lastX: event.clientX,
+      lastY: event.clientY,
       distance: 0,
+      lastTime: performance.now(),
+      swipeVel: 0,
     };
+
+    if (stageRef.current?.setPointerCapture) {
+      try {
+        stageRef.current.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore capture failure on synthetic events
+      }
+    }
   };
 
   const handlePointerMove = (event) => {
     if (!dragRef.current.active) return;
-    const dx = event.clientX - dragRef.current.lastX;
-    dragRef.current.lastX = event.clientX;
-    dragRef.current.distance = Math.abs(event.clientX - dragRef.current.startX);
+    if (dragRef.current.pointerId !== null && event.pointerId !== dragRef.current.pointerId) return;
 
-    targetIndexRef.current -= dx * 0.0036;
+    const now = performance.now();
+    const dtMs = Math.max(8, now - dragRef.current.lastTime);
+    const dx = event.clientX - dragRef.current.lastX;
+    const dy = event.clientY - dragRef.current.lastY;
+    dragRef.current.lastX = event.clientX;
+    dragRef.current.lastY = event.clientY;
+    dragRef.current.lastTime = now;
+    dragRef.current.distance = Math.hypot(
+      event.clientX - dragRef.current.startX,
+      event.clientY - dragRef.current.startY,
+    );
+
+    // Support both sideways swipe and vertical up/down swipe on clothesline
+    const dominantPx = Math.abs(dy) > Math.abs(dx) ? dy : dx;
+    const sensitivity = dragRef.current.isTouch ? 0.0062 : 0.0036;
+    const step = -dominantPx * sensitivity;
+    targetIndexRef.current += step;
+    dragRef.current.swipeVel = step / (dtMs * 0.001);
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (event) => {
     if (!dragRef.current.active) return;
+
+    const wasTouch = dragRef.current.isTouch;
+    const vel = dragRef.current.swipeVel;
+
+    if (stageRef.current?.hasPointerCapture?.(event.pointerId)) {
+      try {
+        stageRef.current.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore release errors
+      }
+    }
+
     dragRef.current.active = false;
-    targetIndexRef.current = Math.round(targetIndexRef.current);
+    dragRef.current.pointerId = null;
+
+    if (wasTouch && Math.abs(vel) > 0.25) {
+      const coast = Math.max(-3, Math.min(3, vel * 0.16));
+      targetIndexRef.current = Math.round(targetIndexRef.current + coast);
+    } else {
+      targetIndexRef.current = Math.round(targetIndexRef.current);
+    }
   };
 
   const centerSlot = Math.round(renderState.offset);
@@ -193,6 +254,7 @@ export default function ShopPrintsPage() {
           {isCollectionView && currentCollection && (
             <div
               className="sg-line-collection-head"
+              data-ui-lock
               onPointerDown={(e) => e.stopPropagation()}
             >
               <TransitionLink to="/shop/prints" className="sg-back-mono">
@@ -264,7 +326,8 @@ export default function ShopPrintsPage() {
                     zIndex: Math.round(20 - absDelta * 3),
                   }}
                   onClick={() => {
-                    if (dragRef.current.distance > 8) return;
+                    const tapTol = dragRef.current.isTouch ? 14 : 8;
+                    if (dragRef.current.distance > tapTol) return;
                     if (isCenter) {
                       navigate(item.href);
                     } else {
@@ -282,7 +345,11 @@ export default function ShopPrintsPage() {
           </div>
 
           {/* Bottom-left Active Print Title + Sway Toggle */}
-          <div className="sg-line-bottom-left" onPointerDown={(e) => e.stopPropagation()}>
+          <div
+            className="sg-line-bottom-left"
+            data-ui-lock
+            onPointerDown={(e) => e.stopPropagation()}
+          >
             <h2 className="sg-line-title">{activeItem?.title}</h2>
             <TransitionLink to={activeItem?.href || '/shop/prints'} className="sg-line-sub">
               {activeItem?.subtitle}
@@ -302,7 +369,11 @@ export default function ShopPrintsPage() {
           </div>
 
           {/* Bottom-right Index Counter & Drag Hint */}
-          <div className="sg-line-bottom-right" onPointerDown={(e) => e.stopPropagation()}>
+          <div
+            className="sg-line-bottom-right"
+            data-ui-lock
+            onPointerDown={(e) => e.stopPropagation()}
+          >
             <div className="sg-line-counter">
               <span>{padNum(activeIdx + 1)}</span>
               <span className="sg-hairline" aria-hidden="true" />

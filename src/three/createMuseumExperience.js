@@ -309,6 +309,7 @@ export function createMuseumExperience({
   const pointer = new THREE.Vector2(10, 10);
   const clientPointer = { x: 0, y: 0 };
   const lookPointer = new THREE.Vector2(0, 0);
+  const zeroPointer = new THREE.Vector2(0, 0);
   const raycaster = new THREE.Raycaster();
   const paintings = [];
   const innerFadeMaterials = [];
@@ -592,13 +593,17 @@ export function createMuseumExperience({
     createPainting(placement.artwork, placement, idx);
   });
 
-  /* ── Interaction, Walk & Camera Control (shutabug.com behavior) ── */
+  /* ── Interaction, Walk & Camera Control (Desktop + Mobile Touch) ── */
   let isDragging = false;
+  let activePointerId = null;
+  let activePointerType = 'mouse';
   let dragStartX = 0;
   let dragStartY = 0;
   let lastDragX = 0;
   let lastDragY = 0;
   let dragDistance = 0;
+  let lastMoveTime = 0;
+  let swipeVelocity = 0;
 
   const markUserInteracted = () => {
     if (walk.phase !== 'walk') {
@@ -622,8 +627,8 @@ export function createMuseumExperience({
           ? 'View studio frame'
           : 'Open the print'
         : 'Look closer',
-      x: clientPointer.x,
-      y: clientPointer.y,
+      x: activePointerType === 'mouse' ? clientPointer.x : -1,
+      y: activePointerType === 'mouse' ? clientPointer.y : -1,
     });
   };
 
@@ -646,7 +651,9 @@ export function createMuseumExperience({
     }
 
     hoveredPainting = null;
-    onHoverChange(null);
+    if (!focusedArt) {
+      onHoverChange(null);
+    }
     document.body.style.cursor = isDragging ? 'grabbing' : 'grab';
   };
 
@@ -689,11 +696,21 @@ export function createMuseumExperience({
       return;
     }
     focusedArt = null;
-    if (hoveredPainting) {
+    if (hoveredPainting && activePointerType === 'mouse') {
       emitHoverState(hoveredPainting);
     } else {
       onHoverChange(null);
     }
+  };
+
+  const raycastAtClientPoint = (clientX, clientY) => {
+    const ndc = new THREE.Vector2(
+      (clientX / window.innerWidth) * 2 - 1,
+      -(clientY / window.innerHeight) * 2 + 1,
+    );
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(paintings);
+    return hits.length > 0 ? hits[0].object : null;
   };
 
   const handlePointerDown = (event) => {
@@ -704,38 +721,68 @@ export function createMuseumExperience({
       return;
     }
 
+    activePointerId = event.pointerId;
+    activePointerType = event.pointerType || 'mouse';
     isDragging = true;
     dragStartX = event.clientX;
     dragStartY = event.clientY;
     lastDragX = event.clientX;
     lastDragY = event.clientY;
     dragDistance = 0;
+    swipeVelocity = 0;
+    lastMoveTime = performance.now();
     document.body.style.cursor = 'grabbing';
+
+    if (event.target === canvas && canvas.setPointerCapture) {
+      try {
+        canvas.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore capture failure on synthetic events
+      }
+    }
   };
 
   const handlePointerMove = (event) => {
+    const isTouch = event.pointerType && event.pointerType !== 'mouse';
+    activePointerType = event.pointerType || 'mouse';
     clientPointer.x = event.clientX;
     clientPointer.y = event.clientY;
 
     const normX = (event.clientX / window.innerWidth) * 2 - 1;
     const normY = -(event.clientY / window.innerHeight) * 2 + 1;
 
-    lookPointer.set(normX, normY);
+    // Only apply hover look parallax for mouse pointers; keep touch camera centered down corridor
+    if (!isTouch) {
+      lookPointer.set(normX, normY);
+    }
 
-    if (isDragging) {
+    if (isDragging && (activePointerId === null || event.pointerId === activePointerId)) {
+      const now = performance.now();
+      const dtMs = Math.max(8, now - lastMoveTime);
       const dx = event.clientX - lastDragX;
       const dy = event.clientY - lastDragY;
       lastDragX = event.clientX;
       lastDragY = event.clientY;
+      lastMoveTime = now;
       dragDistance = Math.hypot(event.clientX - dragStartX, event.clientY - dragStartY);
 
-      if (dragDistance > 4) {
+      const tapSlop = isTouch ? 12 : 4;
+      if (dragDistance > tapSlop) {
         markUserInteracted();
         if (focusedArt) {
           closeFocus();
         }
-        walk.target += -dx * 0.0028 - dy * 0.0018;
+        // Support both sideways swipe (-dx) and vertical up/down swipe (-dy) cleanly
+        const dominantDelta = Math.abs(dy) >= Math.abs(dx) ? -dy : -dx;
+        const sensitivity = isTouch ? 0.0058 : 0.0032;
+        const angleStep = dominantDelta * sensitivity;
+        walk.target += angleStep;
+        swipeVelocity = angleStep / (dtMs * 0.001);
       }
+      return;
+    }
+
+    if (isTouch) {
       return;
     }
 
@@ -750,11 +797,48 @@ export function createMuseumExperience({
     }
   };
 
-  const handlePointerUp = () => {
-    if (!isDragging) {
+  const handlePointerUp = (event) => {
+    if (!isDragging || (activePointerId !== null && event.pointerId !== activePointerId)) {
       return;
     }
+
+    const isTouch = event.pointerType && event.pointerType !== 'mouse';
+    const tapSlop = isTouch ? 14 : 6;
+    const wasTap = dragDistance <= tapSlop;
+
     isDragging = false;
+    activePointerId = null;
+
+    if (canvas.hasPointerCapture?.(event.pointerId)) {
+      try {
+        canvas.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore release errors
+      }
+    }
+
+    if (wasTap) {
+      if (event.target instanceof Element && event.target.closest('[data-ui-lock]')) {
+        return;
+      }
+
+      const tappedPainting = raycastAtClientPoint(event.clientX, event.clientY);
+      if (!tappedPainting) {
+        if (focusedArt) {
+          closeFocus();
+        }
+      } else if (focusedArt === tappedPainting) {
+        onOpenArtwork(tappedPainting.userData);
+      } else {
+        focusOnPainting(tappedPainting);
+      }
+    } else if (isTouch && Math.abs(swipeVelocity) > 0.15) {
+      // Natural inertial glide on touch swipe release
+      const momentum = Math.max(-1.6, Math.min(1.6, swipeVelocity * 0.22));
+      walk.target += momentum;
+    }
+
+    swipeVelocity = 0;
     document.body.style.cursor = hoveredPainting ? 'pointer' : 'grab';
   };
 
@@ -802,32 +886,6 @@ export function createMuseumExperience({
       }
       walk.target -= 0.18;
     }
-  };
-
-  const handleClick = (event) => {
-    if (dragDistance > 6) {
-      dragDistance = 0;
-      return;
-    }
-    if (!(event.target instanceof Element) || event.target.closest('[data-ui-lock]')) {
-      return;
-    }
-
-    if (!hoveredPainting) {
-      if (focusedArt) {
-        closeFocus();
-      }
-      return;
-    }
-
-    // 2nd click on focused painting navigates directly to its shop product page
-    if (focusedArt === hoveredPainting) {
-      onOpenArtwork(hoveredPainting.userData);
-      return;
-    }
-
-    // 1st click zooms smoothly in front of the painting
-    focusOnPainting(hoveredPainting);
   };
 
   const handleResize = () => {
@@ -1007,8 +1065,8 @@ export function createMuseumExperience({
       onActiveCollectionChange(activeCollection);
     }
 
-    // ── Painting Hover Raycast (no wall labels created/shown) ──
-    if (!isDragging) {
+    // ── Painting Hover Raycast (mouse only; touch taps raycast on pointerup) ──
+    if (!isDragging && activePointerType === 'mouse') {
       raycaster.setFromCamera(pointer, camera);
       const intersections = raycaster.intersectObjects(paintings);
 
@@ -1039,6 +1097,11 @@ export function createMuseumExperience({
       }
     }
 
+    // Gently re-center look parallax when on touch devices
+    if (activePointerType !== 'mouse') {
+      lookPointer.lerp(zeroPointer, Math.min(1, dt * 6));
+    }
+
     renderer.render(scene, camera);
   };
 
@@ -1048,7 +1111,6 @@ export function createMuseumExperience({
   window.addEventListener('pointercancel', handlePointerUp);
   window.addEventListener('wheel', handleWheel, { passive: false });
   window.addEventListener('keydown', handleKeyDown);
-  window.addEventListener('click', handleClick);
   window.addEventListener('resize', handleResize);
 
   animate();
@@ -1079,6 +1141,9 @@ export function createMuseumExperience({
       }
       walk.target += deltaRad;
     },
+    closeFocus() {
+      closeFocus();
+    },
     destroy() {
       isDestroyed = true;
 
@@ -1088,7 +1153,6 @@ export function createMuseumExperience({
       window.removeEventListener('pointercancel', handlePointerUp);
       window.removeEventListener('wheel', handleWheel);
       window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('click', handleClick);
       window.removeEventListener('resize', handleResize);
 
       document.body.style.cursor = '';
