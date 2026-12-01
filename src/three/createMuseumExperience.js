@@ -27,7 +27,7 @@ const THEMES = {
     poolOpacity: 0.22,
   },
   light: {
-    bg: 0xf0efeb,
+    bg: 0xd3d1cb,
     outerWall: 0xf2f1ec,
     innerWall: 0xeae9e3,
     floor: 0xd3d1cb,

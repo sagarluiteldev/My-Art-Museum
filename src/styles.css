@@ -557,9 +557,9 @@ img {
 }
 
 .sg-scene[data-museum-theme='light'] {
-  background: #f0efeb;
+  background: #d3d1cb;
   --scene-ink: #111110;
-  --scene-dim: #686865;
+  --scene-dim: #52524f;
 }
 
 .sg-scene-canvas {
@@ -595,7 +595,7 @@ img {
 
 .sg-scene[data-museum-theme='light'] .sg-scene-veil {
   background:
-    linear-gradient(180deg, rgba(240, 239, 235, 0.35) 0%, transparent 16%, transparent 78%, rgba(240, 239, 235, 0.5) 100%);
+    linear-gradient(180deg, rgba(211, 209, 203, 0.35) 0%, transparent 16%, transparent 78%, rgba(211, 209, 203, 0.5) 100%);
 }
 
 .sg-cursor-pill {
