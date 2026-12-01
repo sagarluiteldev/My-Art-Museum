@@ -295,8 +295,38 @@ export function createMuseumExperience({
   renderer.toneMapping = THREE.NoToneMapping;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-  const aspect = window.innerWidth / window.innerHeight;
-  const camera = new THREE.PerspectiveCamera(aspect < 1 ? 65 : 48, aspect, 0.1, 220);
+  const getCorridorFraming = (nextAspect) => {
+    if (nextAspect >= 1.05) {
+      return {
+        fov: 48,
+        camRadius: CENTER_RADIUS,
+        yawInward: 0.16,
+      };
+    }
+
+    // Keep portrait horizontal FOV wide enough and gently lean the camera lane + gaze
+    // toward the corridor center-left so both the left (inner) and right (outer) walls
+    // and their paintings remain clearly visible and tappable on mobile screens.
+    const portraitBlend = Math.min(1, Math.max(0, (1.05 - nextAspect) / 0.4));
+    const targetHfovRad = THREE.MathUtils.degToRad(48);
+    const computedVfov = THREE.MathUtils.radToDeg(
+      2 * Math.atan(Math.tan(targetHfovRad / 2) / Math.max(0.35, nextAspect)),
+    );
+
+    return {
+      fov: Math.min(84, Math.max(48, computedVfov)),
+      camRadius: THREE.MathUtils.lerp(CENTER_RADIUS, INNER_RADIUS + 5.5, portraitBlend),
+      yawInward: THREE.MathUtils.lerp(0.16, 0.415, portraitBlend),
+    };
+  };
+
+  let corridorFraming = getCorridorFraming(window.innerWidth / window.innerHeight);
+  const camera = new THREE.PerspectiveCamera(
+    corridorFraming.fov,
+    window.innerWidth / window.innerHeight,
+    0.1,
+    220,
+  );
 
   let isDestroyed = false;
   let hoveredPainting = null;
@@ -658,6 +688,7 @@ export function createMuseumExperience({
   };
 
   const focusOnPainting = (artMesh) => {
+    markUserInteracted();
     focusedArt = artMesh;
     const group = artMesh.userData.parentGroup;
     gsap.to(group.scale, {
@@ -890,15 +921,18 @@ export function createMuseumExperience({
 
   const handleResize = () => {
     const nextAspect = window.innerWidth / window.innerHeight;
+    corridorFraming = getCorridorFraming(nextAspect);
     camera.aspect = nextAspect;
-    camera.fov = nextAspect < 1 ? 65 : 48;
+    camera.fov = corridorFraming.fov;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   };
 
   // Set initial camera coordinates for smooth rotunda fly-in
-  const initialR = reducedMotion ? CENTER_RADIUS : CENTER_RADIUS / Math.sqrt(10);
+  const initialR = reducedMotion
+    ? corridorFraming.camRadius
+    : corridorFraming.camRadius / Math.sqrt(10);
   const initialAngle = reducedMotion ? 0 : -Math.atan(3);
   camera.position.set(
     initialR * Math.sin(initialAngle),
@@ -908,11 +942,25 @@ export function createMuseumExperience({
 
   const goalPos = new THREE.Vector3();
   const goalLook = new THREE.Vector3();
-  const smoothedLook = new THREE.Vector3(
-    CENTER_RADIUS * Math.sin(0.32),
-    LOOK_HEIGHT,
-    CENTER_RADIUS * Math.cos(0.32),
-  );
+  const computeCorridorCameraTarget = (angle, bobOffset, lookOffsetX, lookOffsetY) => {
+    const { camRadius, yawInward } = corridorFraming;
+    const camX = camRadius * Math.sin(angle);
+    const camZ = camRadius * Math.cos(angle);
+    goalPos.set(camX, EYE_HEIGHT + bobOffset, camZ);
+
+    const tx = Math.cos(angle);
+    const tz = -Math.sin(angle);
+    const nx = -Math.sin(angle);
+    const nz = -Math.cos(angle);
+    const yaw = yawInward + (reducedMotion ? 0 : 0.25 * lookOffsetX);
+    const dirX = tx * Math.cos(yaw) + nx * Math.sin(yaw);
+    const dirZ = tz * Math.cos(yaw) + nz * Math.sin(yaw);
+    const lookY = LOOK_HEIGHT + (reducedMotion ? 0 : 0.25 * SCALE * lookOffsetY);
+    goalLook.set(camX + dirX * 14, lookY, camZ + dirZ * 14);
+  };
+
+  computeCorridorCameraTarget(0, 0, 0, 0);
+  const smoothedLook = goalLook.clone();
   camera.lookAt(smoothedLook);
 
   let lastTime = performance.now();
@@ -968,18 +1016,7 @@ export function createMuseumExperience({
       walk.at = walk.flyFrom + (walk.flyTo - walk.flyFrom) * eased;
 
       const bob = 0.012 * SCALE * Math.sin(1.4 * elapsed);
-      goalPos.set(
-        CENTER_RADIUS * Math.sin(walk.at),
-        EYE_HEIGHT + bob,
-        CENTER_RADIUS * Math.cos(walk.at),
-      );
-      const lookAngle = walk.at + 0.32 + 0.25 * lookPointer.x;
-      const lookY = LOOK_HEIGHT + 0.25 * SCALE * lookPointer.y;
-      goalLook.set(
-        CENTER_RADIUS * Math.sin(lookAngle),
-        lookY,
-        CENTER_RADIUS * Math.cos(lookAngle),
-      );
+      computeCorridorCameraTarget(walk.at, bob, lookPointer.x, lookPointer.y);
 
       camera.position.lerp(goalPos, damp);
       smoothedLook.lerp(goalLook, damp);
@@ -998,19 +1035,7 @@ export function createMuseumExperience({
       walk.velocity = (walk.at - prevAt) / dt;
 
       const bob = reducedMotion ? 0 : 0.012 * SCALE * Math.sin(1.4 * elapsed);
-      goalPos.set(
-        CENTER_RADIUS * Math.sin(walk.at),
-        EYE_HEIGHT + bob,
-        CENTER_RADIUS * Math.cos(walk.at),
-      );
-
-      const lookAngle = walk.at + 0.32 + (reducedMotion ? 0 : 0.25 * lookPointer.x);
-      const lookY = LOOK_HEIGHT + (reducedMotion ? 0 : 0.25 * SCALE * lookPointer.y);
-      goalLook.set(
-        CENTER_RADIUS * Math.sin(lookAngle),
-        lookY,
-        CENTER_RADIUS * Math.cos(lookAngle),
-      );
+      computeCorridorCameraTarget(walk.at, bob, lookPointer.x, lookPointer.y);
 
       camera.position.lerp(goalPos, damp);
       smoothedLook.lerp(goalLook, damp);
@@ -1022,7 +1047,7 @@ export function createMuseumExperience({
     const fadeFactor = smoothstep(
       radialDist,
       INNER_RADIUS + 0.2 * SCALE,
-      INNER_RADIUS + 1.8 * SCALE,
+      INNER_RADIUS + 1.15 * SCALE,
     );
 
     if (!innerMaterialsSolid || fadeFactor < 0.999) {
